@@ -29,7 +29,12 @@ export class ReviewEngine {
       if (cached) return cached;
     }
 
-    const clickUrl = bubble.clickUrl;
+    let clickUrl = bubble.clickUrl;
+    if (clickUrl && !/^https?:\/\//i.test(clickUrl)) {
+      // Support legadoC JS bubble click handlers like: showCmt('https://...', '番茄', '段评')
+      const urlInJs = clickUrl.match(/https?:\/\/[^'"\s)]+/i);
+      if (urlInJs) clickUrl = urlInJs[0];
+    }
     if (!clickUrl) {
       // 返回本地离线待发/本地评论记录
       const localPending = this.store

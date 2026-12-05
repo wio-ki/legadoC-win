@@ -384,3 +384,50 @@ test('LegadoJsRuntime executes loginUrl + jsLib + loginUi actions synchronously 
   assert.equal(ckRes.ok, true);
   assert.ok(ckRes.toasts.some((t) => t.includes('token=ok_a@b.com')));
 });
+
+test('data:;base64 URL decodes to HEX and ordered <js>$.data pipeline + batch let scoping works', async () => {
+  const dataRoot = path.join(tmpDir, 'data-url-db');
+  const store = new LegadoStore(dataRoot);
+  const engine = new BookSourceEngine(store);
+
+  const source = {
+    bookSourceUrl: 'data-url-demo',
+    bookSourceName: 'DataUrl聚合测试源',
+    bookSourceType: 0,
+    customOrder: 0,
+    enabled: true,
+    enabledExplore: false,
+    lastUpdateTime: 1,
+    respondTime: 1000,
+    weight: 0,
+    searchUrl: `<js>
+      let payload = java.base64Encode(JSON.stringify({ key: key, page: page }));
+      'data:;base64,' + payload + ',{"type":"s"}';
+    </js>`,
+    ruleSearch: {
+      bookList: `<js>
+        const q = JSON.parse(java.hexDecodeToString(result));
+        JSON.stringify({
+          data: [
+            { book_id: '101', book_name: q.key + '传', author: '甲', source: '番茄' },
+            { book_id: '102', book_name: q.key + '录', author: '乙', source: '七猫' }
+          ]
+        });
+      </js>$.data`,
+      name: '$.book_name',
+      author: '$.author',
+      bookUrl: `<js>
+        let book_id = result.book_id;
+        'data:;base64,' + java.base64Encode(JSON.stringify({ book_id })) + ',{"type":"d"}';
+      </js>`,
+    },
+  };
+
+  store.saveBookSources([source]);
+  const res = await engine.searchBooks('边庭雪');
+  assert.equal(res.length, 2);
+  assert.equal(res[0].name, '边庭雪传');
+  assert.equal(res[1].name, '边庭雪录');
+  assert.ok(res[0].bookUrl.startsWith('data:;base64,'));
+  assert.ok(res[1].bookUrl.startsWith('data:;base64,'));
+});

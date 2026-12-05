@@ -128,7 +128,11 @@ export function buildUrlSpec(
     return out;
   };
 
-  const resolvedUrl = resolveUrl(ctx.baseUrl || ctx.source?.bookSourceUrl || '', replaceVars(urlPart, true));
+  // Keep data: URL intact without mangling base64 payload or trailing JSON options
+  const isDataUrl = /^data:/i.test(urlPart);
+  const resolvedUrl = isDataUrl
+    ? urlPart
+    : resolveUrl(ctx.baseUrl || ctx.source?.bookSourceUrl || '', replaceVars(urlPart, true));
   const method = String(optObj.method || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET';
   let body: string | undefined;
   if (optObj.body !== undefined && optObj.body !== null) {
@@ -159,6 +163,20 @@ export async function executeNetworkRequest(
   spec: ParsedUrlSpec,
   ctx?: RuleContext,
 ): Promise<{ body: string; finalUrl: string; status: number }> {
+  // 阅读 3.0 / 阅读C 标准 data: URL 协议：不发网络请求，将解码后的字节转为十六进制 HEX 字符串返回（供 java.hexDecodeToString 解析）
+  if (/^data:/i.test(spec.url)) {
+    const commaIdx = spec.url.indexOf(',');
+    if (commaIdx >= 0) {
+      const meta = spec.url.slice(5, commaIdx);
+      const dataPart = spec.url.slice(commaIdx + 1);
+      const buf = /;base64/i.test(meta)
+        ? Buffer.from(dataPart, 'base64')
+        : Buffer.from(decodeURIComponent(dataPart), 'utf8');
+      return { body: buf.toString('hex'), finalUrl: spec.url, status: 200 };
+    }
+    return { body: '', finalUrl: spec.url, status: 200 };
+  }
+
   if (spec.webView) {
     const res = await fetchWithWebView({
       url: spec.url,
@@ -484,7 +502,7 @@ function tryParseJson(content: string): unknown | null {
   }
 }
 
-function evalJsonRule(content: string, rule: string): string[] {
+function evalJsonRule(content: string, rule: string, asElements = false): string[] {
   const obj = tryParseJson(content);
   if (obj === null) return [];
   let pathExpr = rule.trim();
@@ -495,7 +513,11 @@ function evalJsonRule(content: string, rule: string): string[] {
     pathExpr = pathExpr.startsWith('.') || pathExpr.startsWith('[') ? `$${pathExpr}` : `$.${pathExpr}`;
   }
   try {
-    const res = JSONPath({ path: pathExpr, json: obj as object, wrap: true }) as unknown[];
+    let res = JSONPath({ path: pathExpr, json: obj as object, wrap: true }) as unknown[];
+    // 阅读 3.0 / 阅读C AnalyzeByJSonPath.getList 规范：$.data 指向数组时自动展开为元素列表
+    if (asElements && res.length === 1 && Array.isArray(res[0])) {
+      res = res[0];
+    }
     return res
       .filter((v) => v !== undefined && v !== null)
       .map((v) => (typeof v === 'string' ? v : JSON.stringify(v)));
@@ -712,7 +734,7 @@ function evalSingleRuleCore(content: string, core: string, asElements: boolean):
   }
   // Handle JSONPath
   if (core.startsWith('$.') || core.startsWith('$[') || core.toLowerCase().startsWith('@json:')) {
-    return evalJsonRule(content, core);
+    return evalJsonRule(content, core, asElements);
   }
   // Default / CSS
   return evalDefaultOrCss(content, core, asElements);

@@ -18,10 +18,23 @@ export interface JsExecutionOptions {
   code: string;
   includeLoginJs?: boolean;
   result?: unknown;
+  baseUrl?: string;
   book?: Partial<Book>;
   chapter?: Partial<BookChapter>;
+  variables?: Record<string, string>;
   extraGlobals?: Record<string, unknown>;
   timeoutMs?: number;
+  mainWindow?: BrowserWindow | null;
+}
+
+export interface JsBatchExecutionOptions {
+  source: BookSource;
+  itemCode: string;
+  items: unknown[];
+  includeLoginJs?: boolean;
+  baseUrl?: string;
+  book?: Partial<Book>;
+  variables?: Record<string, string>;
   mainWindow?: BrowserWindow | null;
 }
 
@@ -35,6 +48,8 @@ export interface JsExecutionOutcome {
   reLoginView: boolean;
   openSearchKey?: string;
   updatedLoginInfo?: Record<string, string>;
+  variables?: Record<string, string>;
+  updatedBookType?: number;
 }
 
 const memoryCache = new Map<string, unknown>();
@@ -63,7 +78,53 @@ function rpc(op, payload) {
 }
 
 function makeSandbox() {
-  const vars = Object.assign({}, workerData.extraGlobals || {});
+  const vars = Object.assign({}, workerData.variables || {});
+  const extra = Object.assign({}, workerData.extraGlobals || {});
+  const bookObj = Object.assign({ readConfig: {} }, workerData.book || {}, {
+    getVariable: (k) => {
+      try {
+        const raw = workerData.book && workerData.book.variable;
+        if (!raw) return '';
+        if (!k) return String(raw);
+        const obj = JSON.parse(String(raw));
+        return obj[k] !== undefined && obj[k] !== null ? String(obj[k]) : '';
+      } catch {
+        return '';
+      }
+    },
+    putVariable: (k, v) => {
+      try {
+        const cur = workerData.book && workerData.book.variable ? JSON.parse(String(workerData.book.variable)) : {};
+        cur[k] = v;
+        if (workerData.book) workerData.book.variable = JSON.stringify(cur);
+      } catch {}
+    },
+    setUseReplaceRule: (flag) => {
+      bookObj.readConfig = bookObj.readConfig || {};
+      bookObj.readConfig.useReplaceRule = Boolean(flag);
+    },
+    setImageStyle: (style) => {
+      bookObj.readConfig = bookObj.readConfig || {};
+      bookObj.readConfig.imageStyle = String(style || '');
+    },
+    setReverseToc: (flag) => {
+      bookObj.readConfig = bookObj.readConfig || {};
+      bookObj.readConfig.reverseToc = Boolean(flag);
+    },
+  });
+  const chapterObj = Object.assign({}, workerData.chapter || {}, {
+    getVariable: (k) => {
+      try {
+        const raw = workerData.chapter && workerData.chapter.variable;
+        if (!raw) return '';
+        if (!k) return String(raw);
+        const obj = JSON.parse(String(raw));
+        return obj[k] !== undefined && obj[k] !== null ? String(obj[k]) : '';
+      } catch {
+        return '';
+      }
+    },
+  });
   const srcObj = Object.assign({}, workerData.source || {}, {
     getKey: () => workerData.source.bookSourceUrl || '',
     getTag: () => workerData.source.bookSourceName || workerData.source.bookSourceUrl || '',
@@ -166,8 +227,8 @@ function makeSandbox() {
     cookie,
     cache,
     source: srcObj,
-    book: workerData.book || {},
-    chapter: workerData.chapter || {},
+    book: bookObj,
+    chapter: chapterObj,
     result: workerData.result,
     src: workerData.result,
     baseUrl: workerData.baseUrl || workerData.source.bookSourceUrl || '',
@@ -176,18 +237,46 @@ function makeSandbox() {
     JSON, Math, Date, RegExp, Error, TypeError, RangeError,
     String, Number, Boolean, Array, Object, Map, Set,
     encodeURIComponent, decodeURIComponent, encodeURI, decodeURI, parseInt, parseFloat, isNaN, isFinite,
-    ...vars,
+    ...extra,
   };
   sandbox.globalThis = sandbox;
-  return sandbox;
+  return { sandbox, vars, bookObj };
 }
 
 try {
-  const sandbox = makeSandbox();
+  const { sandbox, vars, bookObj } = makeSandbox();
   const context = vm.createContext(sandbox);
-  const fullCode = workerData.fullCode;
-  const output = vm.runInContext(fullCode, context, { timeout: workerData.timeoutMs || 90000 });
-  parentPort.postMessage({ type: 'done', ok: true, value: output === undefined ? null : output });
+  if (workerData.batchItems) {
+    // Load preamble (jsLib + loginUrl) once, then evaluate itemCode per item inside single worker
+    if (workerData.preambleCode) {
+      vm.runInContext(workerData.preambleCode, context, { timeout: workerData.timeoutMs || 60000 });
+    }
+    const wrappedItemCode = '{\\n' + workerData.itemCode + '\\n}';
+    const outList = [];
+    for (const item of workerData.batchItems) {
+      sandbox.result = item;
+      sandbox.src = item;
+      const val = vm.runInContext(wrappedItemCode, context, { timeout: 10000 });
+      outList.push(val === undefined || val === null ? '' : typeof val === 'string' ? val : JSON.stringify(val));
+    }
+    parentPort.postMessage({
+      type: 'done',
+      ok: true,
+      value: outList,
+      variables: vars,
+      updatedBookType: typeof bookObj.type === 'number' ? bookObj.type : undefined,
+    });
+  } else {
+    const fullCode = workerData.fullCode;
+    const output = vm.runInContext(fullCode, context, { timeout: workerData.timeoutMs || 90000 });
+    parentPort.postMessage({
+      type: 'done',
+      ok: true,
+      value: output === undefined ? null : output,
+      variables: vars,
+      updatedBookType: typeof bookObj.type === 'number' ? bookObj.type : undefined,
+    });
+  }
 } catch (err) {
   parentPort.postMessage({
     type: 'done',
@@ -200,24 +289,49 @@ try {
 export class LegadoJsRuntime {
   constructor(private store: LegadoStore) {}
 
+  async executeBatch(opts: JsBatchExecutionOptions): Promise<JsExecutionOutcome> {
+    let cleanItemCode = opts.itemCode.trim();
+    if (cleanItemCode.startsWith('@js:')) cleanItemCode = cleanItemCode.slice(4);
+    const tagM = cleanItemCode.match(/^<js>([\s\S]*?)<\/js>$/i);
+    if (tagM) cleanItemCode = tagM[1];
+    return this.runWorker({
+      source: opts.source,
+      code: '',
+      includeLoginJs: opts.includeLoginJs,
+      baseUrl: opts.baseUrl,
+      book: opts.book,
+      variables: opts.variables,
+      mainWindow: opts.mainWindow,
+      batchItems: opts.items,
+      itemCode: cleanItemCode,
+    });
+  }
+
   async execute(opts: JsExecutionOptions): Promise<JsExecutionOutcome> {
+    return this.runWorker(opts);
+  }
+
+  private async runWorker(
+    opts: JsExecutionOptions & { batchItems?: unknown[]; itemCode?: string },
+  ): Promise<JsExecutionOutcome> {
     const signalSab = new SharedArrayBuffer(16);
     const dataSab = new SharedArrayBuffer(16 * 1024 * 1024); // 16MB buffer for HTML / JSON responses
     const signal = new Int32Array(signalSab);
     const dataView = new Uint8Array(dataSab);
 
-    const pieces: string[] = [];
+    const preamblePieces: string[] = [];
     if (opts.source.jsLib && opts.source.jsLib.trim()) {
-      pieces.push(opts.source.jsLib);
+      preamblePieces.push(opts.source.jsLib);
     }
     if (opts.includeLoginJs && opts.source.loginUrl && !/^https?:\/\//i.test(opts.source.loginUrl.trim())) {
-      pieces.push(opts.source.loginUrl);
+      preamblePieces.push(opts.source.loginUrl);
     }
-    let cleanCode = opts.code.trim();
+    let cleanCode = (opts.code || '').trim();
     if (cleanCode.startsWith('@js:')) cleanCode = cleanCode.slice(4);
     const tagM = cleanCode.match(/^<js>([\s\S]*?)<\/js>$/i);
     if (tagM) cleanCode = tagM[1];
-    pieces.push(cleanCode);
+    const preambleCode = preamblePieces.join('\n;\n');
+    const fullCode = preambleCode ? `${preambleCode}\n;\n${cleanCode}` : cleanCode;
 
     const toasts: string[] = [];
     const logs: string[] = [];
@@ -416,9 +530,13 @@ export class LegadoJsRuntime {
           book: opts.book || {},
           chapter: opts.chapter || {},
           result: opts.result,
-          baseUrl: opts.source.bookSourceUrl,
+          baseUrl: opts.baseUrl || opts.source.bookSourceUrl,
+          variables: opts.variables || {},
           extraGlobals: opts.extraGlobals || {},
-          fullCode: pieces.join('\n;\n'),
+          fullCode,
+          preambleCode,
+          batchItems: opts.batchItems,
+          itemCode: opts.itemCode,
           timeoutMs: opts.timeoutMs ?? 90000,
           deviceId: this.store.deviceId || crypto.randomBytes(8).toString('hex'),
           ua: DEFAULT_WEBVIEW_UA,
@@ -433,7 +551,7 @@ export class LegadoJsRuntime {
         resolve(outcome);
       };
 
-      worker.on('message', (msg: { type: string; op?: string; payload?: Record<string, unknown>; ok?: boolean; value?: unknown; error?: string }) => {
+      worker.on('message', (msg: { type: string; op?: string; payload?: Record<string, unknown>; ok?: boolean; value?: unknown; error?: string; variables?: Record<string, string>; updatedBookType?: number }) => {
         if (msg.type === 'rpc' && msg.op) {
           handleRpc(msg.op, msg.payload || {});
           return;
@@ -449,6 +567,8 @@ export class LegadoJsRuntime {
             reLoginView,
             openSearchKey,
             updatedLoginInfo,
+            variables: msg.variables,
+            updatedBookType: msg.updatedBookType,
           });
         }
       });

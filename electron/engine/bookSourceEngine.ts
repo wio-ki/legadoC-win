@@ -133,6 +133,214 @@ export class BookSourceEngine {
     });
   }
 
+  private splitOrderedRuleSteps(rawRule: string): Array<{ kind: 'js' | 'rule'; expr: string }> {
+    const steps: Array<{ kind: 'js' | 'rule'; expr: string }> = [];
+    const rule = (rawRule || '').trim();
+    if (!rule) return steps;
+
+    // Extract @js:... tail first if outside <js>...</js>
+    let mainPart = rule;
+    let atJsTail = '';
+    const jsTagPattern = /<js>([\s\S]*?)<\/js>/gi;
+    let lastEnd = 0;
+    let match: RegExpExecArray | null;
+
+    while ((match = jsTagPattern.exec(mainPart)) !== null) {
+      const before = mainPart.slice(lastEnd, match.index).trim();
+      if (before) steps.push({ kind: 'rule', expr: before });
+      if (match[1].trim()) steps.push({ kind: 'js', expr: match[1] });
+      lastEnd = match.index + match[0].length;
+    }
+
+    const tail = mainPart.slice(lastEnd).trim();
+    if (tail) {
+      const atIdx = tail.indexOf('@js:');
+      if (atIdx >= 0) {
+        const beforeAt = tail.slice(0, atIdx).trim();
+        atJsTail = tail.slice(atIdx + 4).trim();
+        if (beforeAt) steps.push({ kind: 'rule', expr: beforeAt });
+        if (atJsTail) steps.push({ kind: 'js', expr: atJsTail });
+      } else {
+        steps.push({ kind: 'rule', expr: tail });
+      }
+    }
+    return steps;
+  }
+
+  private hasJsStep(rawRule?: string): boolean {
+    if (!rawRule) return false;
+    return /<js>[\s\S]*?<\/js>|@js:/i.test(rawRule);
+  }
+
+  private maybeParseJsonValue(val: unknown): unknown {
+    if (typeof val !== 'string') return val;
+    const s = val.trim();
+    if ((s.startsWith('{') && s.endsWith('}')) || (s.startsWith('[') && s.endsWith(']'))) {
+      try {
+        return JSON.parse(s);
+      } catch {
+        return val;
+      }
+    }
+    return val;
+  }
+
+  /** 有序执行混合 <js>/规则 管道（返回元素列表，用于 bookList / chapterList） */
+  private async evalElementsPipelineAsync(
+    content: string,
+    rawRule: string | undefined,
+    ctx: RuleContext,
+    opts: { source: BookSource; extraGlobals?: Record<string, unknown> },
+  ): Promise<{ elements: string[]; updatedBookType?: number }> {
+    if (!rawRule || !rawRule.trim()) return { elements: [] };
+    if (!this.hasJsStep(rawRule)) {
+      return { elements: evaluateElementsRule(content, rawRule, ctx) };
+    }
+
+    const steps = this.splitOrderedRuleSteps(rawRule);
+    let current: unknown = content;
+    let updatedBookType: number | undefined;
+
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
+      const isLast = i === steps.length - 1;
+      if (step.kind === 'js') {
+        const res = await this.jsRuntime.execute({
+          source: opts.source,
+          code: step.expr,
+          includeLoginJs: true,
+          result: current,
+          baseUrl: ctx.baseUrl,
+          book: ctx.book,
+          chapter: ctx.chapter,
+          variables: ctx.variables,
+          extraGlobals: opts.extraGlobals,
+          mainWindow: this.mainWindow,
+        });
+        if (!res.ok) throw new Error(res.error || 'JS 规则执行失败');
+        if (res.variables) Object.assign(ctx.variables, res.variables);
+        if (res.updatedBookType !== undefined) updatedBookType = res.updatedBookType;
+        current = res.value;
+      } else {
+        const strInput =
+          typeof current === 'string' ? current : JSON.stringify(current ?? '');
+        if (isLast) {
+          return {
+            elements: evaluateElementsRule(strInput, step.expr, ctx),
+            updatedBookType,
+          };
+        }
+        current = evaluateStringRule(strInput, step.expr, ctx);
+      }
+    }
+
+    if (Array.isArray(current)) {
+      return {
+        elements: current.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))),
+        updatedBookType,
+      };
+    }
+    if (typeof current === 'string') {
+      const parsed = this.maybeParseJsonValue(current);
+      if (Array.isArray(parsed)) {
+        return {
+          elements: parsed.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))),
+          updatedBookType,
+        };
+      }
+      return { elements: current ? [current] : [], updatedBookType };
+    }
+    return { elements: current ? [JSON.stringify(current)] : [], updatedBookType };
+  }
+
+  /** 有序执行混合 <js>/规则 管道（返回单个字符串，用于 init / intro / tocUrl / content / title） */
+  private async evalStringPipelineAsync(
+    content: string,
+    rawRule: string | undefined,
+    ctx: RuleContext,
+    opts: { source: BookSource; parseJsonInputForJs?: boolean; extraGlobals?: Record<string, unknown> },
+  ): Promise<string> {
+    if (!rawRule || !rawRule.trim()) return '';
+    if (!this.hasJsStep(rawRule)) {
+      return evaluateStringRule(content, rawRule, ctx);
+    }
+
+    const steps = this.splitOrderedRuleSteps(rawRule);
+    let current: unknown = content;
+
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
+      if (step.kind === 'js') {
+        const jsInput =
+          i === 0 && opts.parseJsonInputForJs ? this.maybeParseJsonValue(current) : current;
+        const res = await this.jsRuntime.execute({
+          source: opts.source,
+          code: step.expr,
+          includeLoginJs: true,
+          result: jsInput,
+          baseUrl: ctx.baseUrl,
+          book: ctx.book,
+          chapter: ctx.chapter,
+          variables: ctx.variables,
+          extraGlobals: opts.extraGlobals,
+          mainWindow: this.mainWindow,
+        });
+        if (!res.ok) throw new Error(res.error || 'JS 字段规则执行失败');
+        if (res.variables) Object.assign(ctx.variables, res.variables);
+        current = res.value;
+      } else {
+        const strInput =
+          typeof current === 'string' ? current : JSON.stringify(current ?? '');
+        current = evaluateStringRule(strInput, step.expr, ctx);
+      }
+    }
+
+    if (current === undefined || current === null) return '';
+    return typeof current === 'string' ? current.trim() : JSON.stringify(current);
+  }
+
+  /** 对列表项批量求值单个字段规则（纯 JS 规则在单 Worker 内毫秒级批处理，例如千章 chapterUrl / bookUrl） */
+  private async evalFieldForItemsAsync(
+    items: string[],
+    rawRule: string | undefined,
+    ctx: RuleContext,
+    source: BookSource,
+  ): Promise<string[]> {
+    if (!items.length || !rawRule || !rawRule.trim()) return items.map(() => '');
+    if (!this.hasJsStep(rawRule)) {
+      return items.map((el) => evaluateStringRule(el, rawRule, ctx));
+    }
+
+    const steps = this.splitOrderedRuleSteps(rawRule);
+    if (steps.length === 1 && steps[0].kind === 'js') {
+      const parsedItems = items.map((el) => this.maybeParseJsonValue(el));
+      const res = await this.jsRuntime.executeBatch({
+        source,
+        itemCode: steps[0].expr,
+        items: parsedItems,
+        includeLoginJs: true,
+        baseUrl: ctx.baseUrl,
+        book: ctx.book,
+        variables: ctx.variables,
+        mainWindow: this.mainWindow,
+      });
+      if (!res.ok) throw new Error(res.error || '批量 JS 字段解析失败');
+      if (res.variables) Object.assign(ctx.variables, res.variables);
+      return Array.isArray(res.value) ? (res.value as string[]) : items.map(() => '');
+    }
+
+    const out: string[] = [];
+    for (const el of items) {
+      out.push(
+        await this.evalStringPipelineAsync(el, rawRule, ctx, {
+          source,
+          parseJsonInputForJs: true,
+        }),
+      );
+    }
+    return out;
+  }
+
   async searchSingleSource(
     source: BookSource,
     keyword: string,
@@ -147,53 +355,48 @@ export class BookSourceEngine {
     };
 
     let rawSearchUrl = source.searchUrl.trim();
-    if (rawSearchUrl.startsWith('@js:') || rawSearchUrl.includes('<js>')) {
+    if (this.hasJsStep(rawSearchUrl)) {
       const jsRes = await this.jsRuntime.execute({
         source,
         code: rawSearchUrl,
         includeLoginJs: true,
         result: '',
+        variables: ctx.variables,
         extraGlobals: { key: keyword, page },
         mainWindow: this.mainWindow,
       });
-      if (jsRes.ok && jsRes.value !== null && jsRes.value !== undefined) {
-        rawSearchUrl = String(jsRes.value).trim();
-      }
+      if (!jsRes.ok) throw new Error(jsRes.error || 'searchUrl JS 执行失败');
+      if (jsRes.variables) Object.assign(ctx.variables, jsRes.variables);
+      rawSearchUrl = String(jsRes.value ?? '').trim();
     }
 
     const spec = buildUrlSpec(rawSearchUrl, ctx, { key: keyword, page });
     const { body, finalUrl } = await executeNetworkRequest(spec, ctx);
     ctx.baseUrl = finalUrl;
 
-    // If bookList rule itself is JS-driven, run in full LegadoJsRuntime
-    let workBody = body;
-    let bookListRule = source.ruleSearch.bookList;
-    if (bookListRule.trim().startsWith('@js:') || bookListRule.includes('<js>')) {
-      const jsRes = await this.jsRuntime.execute({
-        source,
-        code: bookListRule,
-        includeLoginJs: true,
-        result: body,
-        extraGlobals: { key: keyword, page, baseUrl: finalUrl },
-        mainWindow: this.mainWindow,
-      });
-      if (jsRes.ok && jsRes.value !== null && jsRes.value !== undefined) {
-        workBody = typeof jsRes.value === 'string' ? jsRes.value : JSON.stringify(jsRes.value);
-        bookListRule = Array.isArray(jsRes.value) ? '$[*]' : '$.*';
-      }
-    }
+    const { elements } = await this.evalElementsPipelineAsync(
+      body,
+      source.ruleSearch.bookList,
+      ctx,
+      { source, extraGlobals: { key: keyword, page } },
+    );
 
-    const elements = evaluateElementsRule(workBody, bookListRule, ctx);
-    const out: SearchResultBook[] = [];
     const rule = source.ruleSearch;
     const bType = this.bookTypeFromSource(source);
+    const bookUrls = await this.evalFieldForItemsAsync(elements, rule.bookUrl, ctx, source);
+    const out: SearchResultBook[] = [];
 
-    for (const el of elements) {
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i];
       const name = evaluateStringRule(el, rule.name, ctx).trim();
       if (!name) continue;
       const author = evaluateStringRule(el, rule.author, ctx).replace(/^作者[:：]\s*/, '').trim();
-      const rawUrl = evaluateStringRule(el, rule.bookUrl, ctx);
-      const bookUrl = rawUrl ? resolveUrl(finalUrl, rawUrl) : finalUrl;
+      const rawUrl = (bookUrls[i] || '').trim();
+      const bookUrl = rawUrl
+        ? /^data:/i.test(rawUrl)
+          ? rawUrl
+          : resolveUrl(finalUrl, rawUrl)
+        : finalUrl;
       const rawCover = evaluateStringRule(el, rule.coverUrl, ctx);
       const coverUrl = rawCover ? resolveUrl(finalUrl, rawCover) : undefined;
       out.push({
@@ -429,15 +632,24 @@ export class BookSourceEngine {
     const { body, finalUrl } = await executeNetworkRequest(spec, ctx);
     ctx.baseUrl = finalUrl;
 
-    const elements = evaluateElementsRule(body, rule.bookList, ctx);
+    const { elements } = await this.evalElementsPipelineAsync(body, rule.bookList, ctx, {
+      source,
+      extraGlobals: { page },
+    });
+    const bookUrls = await this.evalFieldForItemsAsync(elements, rule.bookUrl, ctx, source);
     const out: SearchResultBook[] = [];
     const bType = this.bookTypeFromSource(source);
 
-    for (const el of elements) {
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i];
       const name = evaluateStringRule(el, rule.name, ctx).trim();
       if (!name) continue;
-      const rawUrl = evaluateStringRule(el, rule.bookUrl, ctx);
-      const bookUrl = rawUrl ? resolveUrl(finalUrl, rawUrl) : finalUrl;
+      const rawUrl = (bookUrls[i] || '').trim();
+      const bookUrl = rawUrl
+        ? /^data:/i.test(rawUrl)
+          ? rawUrl
+          : resolveUrl(finalUrl, rawUrl)
+        : finalUrl;
       const rawCover = evaluateStringRule(el, rule.coverUrl, ctx);
       out.push({
         bookUrl,
@@ -476,28 +688,54 @@ export class BookSourceEngine {
     let workBody = body;
     const rule = source.ruleBookInfo;
     if (rule?.init) {
-      const initRes = evaluateStringRule(body, rule.init, ctx);
+      const initRes = await this.evalStringPipelineAsync(body, rule.init, ctx, { source });
       if (initRes) workBody = initRes;
     }
 
     const updated: Book = { ...book };
     if (rule) {
-      const name = evaluateStringRule(workBody, rule.name, ctx);
+      const name = await this.evalStringPipelineAsync(workBody, rule.name, ctx, {
+        source,
+        parseJsonInputForJs: true,
+      });
       if (name) updated.name = name;
-      const author = evaluateStringRule(workBody, rule.author, ctx);
+      const author = await this.evalStringPipelineAsync(workBody, rule.author, ctx, {
+        source,
+        parseJsonInputForJs: true,
+      });
       if (author) updated.author = author.replace(/^作者[:：]\s*/, '');
-      const intro = evaluateStringRule(workBody, rule.intro, ctx);
+      const intro = await this.evalStringPipelineAsync(workBody, rule.intro, ctx, {
+        source,
+        parseJsonInputForJs: true,
+      });
       if (intro) updated.intro = htmlToCleanText(intro);
-      const kind = evaluateStringRule(workBody, rule.kind, ctx);
+      const kind = await this.evalStringPipelineAsync(workBody, rule.kind, ctx, {
+        source,
+        parseJsonInputForJs: true,
+      });
       if (kind) updated.kind = kind;
-      const lastChapter = evaluateStringRule(workBody, rule.lastChapter, ctx);
+      const lastChapter = await this.evalStringPipelineAsync(workBody, rule.lastChapter, ctx, {
+        source,
+        parseJsonInputForJs: true,
+      });
       if (lastChapter) updated.latestChapterTitle = lastChapter;
-      const wordCount = evaluateStringRule(workBody, rule.wordCount, ctx);
+      const wordCount = await this.evalStringPipelineAsync(workBody, rule.wordCount, ctx, {
+        source,
+        parseJsonInputForJs: true,
+      });
       if (wordCount) updated.wordCount = wordCount;
-      const rawCover = evaluateStringRule(workBody, rule.coverUrl, ctx);
+      const rawCover = await this.evalStringPipelineAsync(workBody, rule.coverUrl, ctx, {
+        source,
+        parseJsonInputForJs: true,
+      });
       if (rawCover) updated.coverUrl = resolveUrl(finalUrl, rawCover);
-      const rawToc = evaluateStringRule(workBody, rule.tocUrl, ctx);
-      if (rawToc) updated.tocUrl = resolveUrl(finalUrl, rawToc);
+      const rawToc = await this.evalStringPipelineAsync(workBody, rule.tocUrl, ctx, {
+        source,
+        parseJsonInputForJs: true,
+      });
+      if (rawToc) {
+        updated.tocUrl = /^data:/i.test(rawToc) ? rawToc : resolveUrl(finalUrl, rawToc);
+      }
     }
     if (!updated.tocUrl) updated.tocUrl = finalUrl;
     updated.lastCheckTime = Date.now();
@@ -538,20 +776,51 @@ export class BookSourceEngine {
 
       let workBody = body;
       if (source.ruleToc.preUpdateJs) {
-        const pre = evalEmbeddedJs(source.ruleToc.preUpdateJs, workBody, ctx);
-        if (typeof pre === 'string' && pre.trim()) workBody = pre;
+        const pre = await this.jsRuntime.execute({
+          source,
+          code: source.ruleToc.preUpdateJs,
+          includeLoginJs: true,
+          result: workBody,
+          baseUrl: finalUrl,
+          book: currentBook,
+          variables: ctx.variables,
+          mainWindow: this.mainWindow,
+        });
+        if (pre.ok && typeof pre.value === 'string' && pre.value.trim()) workBody = pre.value;
+        if (pre.variables) Object.assign(ctx.variables, pre.variables);
       }
 
       const reverse = source.ruleToc.chapterList.startsWith('-');
       const listRule = reverse ? source.ruleToc.chapterList.slice(1) : source.ruleToc.chapterList;
-      let items = evaluateElementsRule(workBody, listRule, ctx);
-      if (reverse) items = items.reverse();
+      const { elements: rawItems, updatedBookType } = await this.evalElementsPipelineAsync(
+        workBody,
+        listRule,
+        ctx,
+        { source },
+      );
+      if (updatedBookType !== undefined) {
+        currentBook.type = updatedBookType;
+        currentBook.mediaType = mediaTypeFromBookType(updatedBookType);
+      }
+      const items = reverse ? rawItems.reverse() : rawItems;
 
-      for (const el of items) {
+      const chUrls = await this.evalFieldForItemsAsync(
+        items,
+        source.ruleToc.chapterUrl,
+        ctx,
+        source,
+      );
+
+      for (let i = 0; i < items.length; i++) {
+        const el = items[i];
         const title = evaluateStringRule(el, source.ruleToc.chapterName, ctx).trim();
-        const rawUrl = evaluateStringRule(el, source.ruleToc.chapterUrl, ctx).trim();
+        const rawUrl = (chUrls[i] || '').trim();
         if (!title) continue;
-        const chUrl = rawUrl ? resolveUrl(finalUrl, rawUrl) : `${finalUrl}#ch-${chapters.length}`;
+        const chUrl = rawUrl
+          ? /^data:/i.test(rawUrl)
+            ? rawUrl
+            : resolveUrl(finalUrl, rawUrl)
+          : `${finalUrl}#ch-${chapters.length}`;
         const isVolume = source.ruleToc.isVolume
           ? Boolean(evaluateStringRule(el, source.ruleToc.isVolume, ctx))
           : false;
@@ -566,8 +835,17 @@ export class BookSourceEngine {
       }
 
       if (source.ruleToc.nextTocUrl) {
-        const rawNext = evaluateStringRule(workBody, source.ruleToc.nextTocUrl, ctx).trim();
-        nextUrl = rawNext ? resolveUrl(finalUrl, rawNext) : null;
+        const rawNext = await this.evalStringPipelineAsync(
+          workBody,
+          source.ruleToc.nextTocUrl,
+          ctx,
+          { source },
+        );
+        nextUrl = rawNext
+          ? /^data:/i.test(rawNext)
+            ? rawNext
+            : resolveUrl(finalUrl, rawNext)
+          : null;
       } else {
         nextUrl = null;
       }
@@ -643,7 +921,10 @@ export class BookSourceEngine {
       }
 
       ctx.baseUrl = finalUrl;
-      let segment = evaluateStringRule(body, source.ruleContent.content, ctx);
+      let segment = await this.evalStringPipelineAsync(body, source.ruleContent.content, ctx, {
+        source,
+        extraGlobals: { title: chapter.title },
+      });
 
       // Apply source-level replaceRegex
       if (source.ruleContent.replaceRegex && segment) {
