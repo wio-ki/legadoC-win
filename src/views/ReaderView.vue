@@ -21,13 +21,6 @@
       :style="{ opacity: ((255 - store.settings.readerBrightness) / 255) * 0.72 }"
     />
 
-    <!-- 自动阅读连续滚动模式 1px 强调色进度线（1:1 复刻 AutoPager） -->
-    <div
-      v-if="autoRead.active.value && store.settings.autoReadMode !== 'timed' && store.settings.pageMode !== 'scroll'"
-      class="auto-scan-line"
-      :style="{ top: `${autoRead.coverProgress.value}%` }"
-    />
-
     <!-- 顶部页眉（章节标题 + 实时时间，对齐 docs/5.png） -->
     <header v-if="store.settings.showHeaderFooter" class="rd-page-header">
       <span class="ph-left">{{ currentChapter?.title || book?.name }}</span>
@@ -53,72 +46,95 @@
       <button class="lc-btn sm" @click="activeSheet = 'immersive'">沉浸页</button>
     </div>
 
-    <!-- 主正文视口（支持：上下滚动 / 单页翻页 / 宽屏双栏翻页） -->
-    <main
-      ref="scrollRef"
-      class="rd-viewport"
-      :class="[
-        store.settings.pageMode === 'scroll' ? 'mode-scroll lc-scroll' : 'mode-paged',
-        store.settings.pageMode === 'double' ? 'mode-double' : '',
-      ]"
-      @wheel="onViewportWheel"
-      @click="onCanvasClick"
-      @mouseup="onTextSelection"
-    >
-      <article ref="articleRef" class="rd-article" :style="articleStyle">
-        <h1 class="rd-title">{{ displayTitle }}</h1>
+    <!-- 阅读主舞台（包含主视口 + 1:1 AutoPager 连续滚动下一页卷帘覆绘层） -->
+    <div ref="stageRef" class="rd-stage">
+      <!-- 主正文视口（覆盖/微读/滑动/仿真/无动画 = 左右分页翻页；滚动 = 上下滚动翻页） -->
+      <main
+        ref="scrollRef"
+        class="rd-viewport"
+        :class="[
+          isScrollPageMode ? 'mode-scroll lc-scroll' : 'mode-paged',
+          isDoublePage ? 'mode-double' : '',
+        ]"
+        @wheel="onViewportWheel"
+        @click="onCanvasClick"
+        @mouseup="onTextSelection"
+      >
+        <article ref="articleRef" class="rd-article" :style="articleStyle">
+          <h1 class="rd-title">{{ displayTitle }}</h1>
 
-        <div v-if="loadingChapter" class="rd-loading">正在加载章节正文...</div>
-        <div v-else-if="loadError" class="rd-error">
-          <div>{{ loadError }}</div>
-          <div class="rd-error-actions">
-            <button class="lc-btn primary" @click.stop="loadChapter(chapterIndex, true)">重新加载</button>
-            <button v-if="book?.origin !== 'loc_book'" class="lc-btn" @click.stop="openChangeSource">
-              换源
-            </button>
+          <div v-if="loadingChapter" class="rd-loading">正在加载章节正文...</div>
+          <div v-else-if="loadError" class="rd-error">
+            <div>{{ loadError }}</div>
+            <div class="rd-error-actions">
+              <button class="lc-btn primary" @click.stop="loadChapter(chapterIndex, true)">重新加载</button>
+              <button v-if="book?.origin !== 'loc_book'" class="lc-btn" @click.stop="openChangeSource">
+                换源
+              </button>
+            </div>
           </div>
-        </div>
 
-        <template v-else>
-          <div
-            v-for="p in paragraphs"
-            :key="p.index"
-            :ref="(el) => setParaRef(p.index, el as HTMLElement | null)"
-            class="rd-para-wrap"
-            :class="{
-              'tts-active': tts.currentIndex.value === p.index,
-              'find-flash': highlightedParaIndex === p.index,
-            }"
-            :style="{ marginBottom: `${store.settings.paragraphSpacing}px` }"
-          >
-            <div v-if="p.images.length" class="rd-img-group">
-              <img
-                v-for="(src, idx) in p.images"
-                :key="idx"
-                :src="src"
-                class="rd-content-img"
-                loading="lazy"
-                alt=""
-                @click.stop="openLightbox(src)"
-              />
+          <template v-else>
+            <div
+              v-for="p in paragraphs"
+              :key="p.index"
+              :ref="(el) => setParaRef(p.index, el as HTMLElement | null)"
+              class="rd-para-wrap"
+              :class="{
+                'tts-active': tts.currentIndex.value === p.index,
+                'find-flash': highlightedParaIndex === p.index,
+              }"
+              :style="{ marginBottom: `${store.settings.paragraphSpacing}px` }"
+            >
+              <div v-if="p.images.length" class="rd-img-group">
+                <img
+                  v-for="(src, idx) in p.images"
+                  :key="idx"
+                  :src="src"
+                  class="rd-content-img"
+                  loading="lazy"
+                  alt=""
+                  @click.stop="openLightbox(src)"
+                />
+              </div>
+
+              <p v-if="p.text" class="rd-para" :style="paraStyle">
+                <span v-html="renderHighlightedText(p.text)" />
+                <button
+                  v-if="store.settings.showReviewBubbles"
+                  class="review-bubble-btn"
+                  :class="{ zero: getBubbleCount(p) === 0 }"
+                  :title="getBubbleCount(p) > 0 ? `查看 ${getBubbleCount(p)} 条段评` : '添加段评'"
+                  @click.stop="openReviewForParagraph(p)"
+                >
+                  <MessageSquare :size="11" />
+                  <span>{{ getBubbleCount(p) }}</span>
+                </button>
+              </p>
+
+              <div
+                v-for="ill in illustrationsAt(p.index)"
+                :key="ill.id"
+                class="rd-ill-card"
+                :class="`layout-${ill.layoutType}`"
+              >
+                <img
+                  v-for="(img, idx) in ill.images"
+                  :key="idx"
+                  :src="img"
+                  class="rd-ill-img"
+                  alt=""
+                  @click.stop="openLightbox(img)"
+                />
+                <div class="rd-ill-foot">
+                  <span>{{ ill.note || '多媒体配图' }}</span>
+                  <button class="lc-btn sm ghost danger" @click.stop="removeIllustration(ill.id)">移除</button>
+                </div>
+              </div>
             </div>
 
-            <p v-if="p.text" class="rd-para" :style="paraStyle">
-              <span v-html="renderHighlightedText(p.text)" />
-              <button
-                v-if="store.settings.showReviewBubbles"
-                class="review-bubble-btn"
-                :class="{ zero: getBubbleCount(p) === 0 }"
-                :title="getBubbleCount(p) > 0 ? `查看 ${getBubbleCount(p)} 条段评` : '添加段评'"
-                @click.stop="openReviewForParagraph(p)"
-              >
-                <MessageSquare :size="11" />
-                <span>{{ getBubbleCount(p) }}</span>
-              </button>
-            </p>
-
             <div
-              v-for="ill in illustrationsAt(p.index)"
+              v-for="ill in illustrationsAt(-1)"
               :key="ill.id"
               class="rd-ill-card"
               :class="`layout-${ill.layoutType}`"
@@ -131,51 +147,83 @@
                 alt=""
                 @click.stop="openLightbox(img)"
               />
-              <div class="rd-ill-foot">
-                <span>{{ ill.note || '多媒体配图' }}</span>
-                <button class="lc-btn sm ghost danger" @click.stop="removeIllustration(ill.id)">移除</button>
-              </div>
             </div>
-          </div>
 
-          <div
-            v-for="ill in illustrationsAt(-1)"
-            :key="ill.id"
-            class="rd-ill-card"
-            :class="`layout-${ill.layoutType}`"
-          >
-            <img
-              v-for="(img, idx) in ill.images"
-              :key="idx"
-              :src="img"
-              class="rd-ill-img"
-              alt=""
-              @click.stop="openLightbox(img)"
-            />
-          </div>
+            <!-- 滚动模式章末翻章栏 -->
+            <footer v-if="isScrollPageMode" class="rd-chapter-nav">
+              <button class="lc-btn" :disabled="chapterIndex <= 0" @click.stop="goPrevChapter">
+                ← 上一章
+              </button>
+              <button
+                class="lc-btn primary"
+                :disabled="chapterIndex >= chapters.length - 1"
+                @click.stop="goNextChapter"
+              >
+                下一章 →
+              </button>
+            </footer>
+          </template>
+        </article>
+      </main>
 
-          <!-- 滚动模式章末翻章栏 -->
-          <footer v-if="store.settings.pageMode === 'scroll'" class="rd-chapter-nav">
-            <button class="lc-btn" :disabled="chapterIndex <= 0" @click.stop="goPrevChapter">
-              ← 上一章
-            </button>
-            <button
-              class="lc-btn primary"
-              :disabled="chapterIndex >= chapters.length - 1"
-              @click.stop="goNextChapter"
+      <!-- 1:1 复刻 Android AutoPager.onDraw：左右分页下「自动翻页-连续滚动」实时从上往下覆绘下一页画面 -->
+      <div
+        v-if="showAutoCurtain"
+        class="rd-auto-curtain"
+        :style="{
+          background: rootStyle.background,
+          clipPath: `inset(0 0 ${Math.max(0, 100 - autoRead.coverProgress.value)}% 0)`,
+        }"
+      >
+        <div
+          v-if="readerBgImageUrl"
+          class="rd-bg-img"
+          :style="{
+            backgroundImage: `url('${readerBgImageUrl}')`,
+            opacity: (store.settings.readerBgAlpha ?? 100) / 100,
+          }"
+        />
+        <div class="rd-viewport mode-paged" :class="{ 'mode-double': isDoublePage }">
+          <article class="rd-article" :style="curtainArticleStyle">
+            <h1 class="rd-title">{{ curtainDisplayTitle }}</h1>
+            <div
+              v-for="p in curtainParagraphs"
+              :key="`curt_${p.index}`"
+              class="rd-para-wrap"
+              :style="{ marginBottom: `${store.settings.paragraphSpacing}px` }"
             >
-              下一章 →
-            </button>
-          </footer>
-        </template>
-      </article>
-    </main>
+              <div v-if="p.images.length" class="rd-img-group">
+                <img v-for="(src, idx) in p.images" :key="idx" :src="src" class="rd-content-img" alt="" />
+              </div>
+              <p v-if="p.text" class="rd-para" :style="paraStyle">
+                <span v-html="renderHighlightedText(p.text)" />
+                <span
+                  v-if="store.settings.showReviewBubbles"
+                  class="review-bubble-btn"
+                  :class="{ zero: getBubbleCount(p) === 0 }"
+                >
+                  <MessageSquare :size="11" />
+                  <span>{{ getBubbleCount(p) }}</span>
+                </span>
+              </p>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <!-- 自动阅读 1px 强调色进度扫描线（与 AutoPager.onDraw drawRect 完全一致） -->
+      <div
+        v-if="showAutoCurtain"
+        class="auto-scan-line"
+        :style="{ top: `${autoRead.coverProgress.value}%` }"
+      />
+    </div>
 
     <!-- 底部页脚（书名 + 页码/总页数 + 阅读进度%，对齐 docs/5.png & docs/8.png） -->
     <footer v-if="store.settings.showHeaderFooter" class="rd-page-footer">
       <span class="pf-left">{{ book?.name }}</span>
       <span class="pf-right">
-        <template v-if="store.settings.pageMode !== 'scroll'">
+        <template v-if="!isScrollPageMode">
           {{ currentPage + 1 }}/{{ totalPages }} ·
         </template>
         {{ chapterProgressPercent }}%
@@ -655,12 +703,21 @@ const currentBookSource = computed(() =>
   book.value ? store.bookSources.find((s) => s.bookSourceUrl === book.value?.origin) || null : null,
 );
 
+const stageRef = ref<HTMLElement | null>(null);
 const scrollRef = ref<HTMLElement | null>(null);
 const articleRef = ref<HTMLElement | null>(null);
+const viewportW = ref(960);
+const instantPageTurn = ref(false);
 const chapters = ref<BookChapter[]>([]);
 const cachedChapterIndices = ref<number[]>([]);
 const chapterIndex = ref(0);
 const paragraphs = ref<ParsedChapterParagraphDto[]>([]);
+const nextChapterPreload = ref<{
+  index: number;
+  title: string;
+  paragraphs: ParsedChapterParagraphDto[];
+  audioUrl?: string;
+} | null>(null);
 const chapterAudioUrl = ref<string | undefined>(undefined);
 const loadingChapter = ref(false);
 const loadError = ref('');
@@ -759,33 +816,115 @@ const rootStyle = computed(() => ({
   '--rd-accent': store.settings.readerCustomAccentColor || readerTheme.value.accent,
 }));
 
-const articleStyle = computed(() => {
+// 1:1 对齐 ReadView.kt: isScroll = (pageAnim == scroll)；其余翻页动画全为左右分页
+const isScrollPageMode = computed(() => store.settings.pageAnim === 'scroll');
+const isDoublePage = computed(() => !isScrollPageMode.value && Boolean(store.settings.doublePageHorizontal));
+
+const isCurtainCrossingChapter = computed(
+  () => currentPage.value + 1 >= totalPages.value && nextChapterPreload.value?.index === chapterIndex.value + 1,
+);
+
+const hasNextAutoPage = computed(
+  () =>
+    currentPage.value + 1 < totalPages.value ||
+    nextChapterPreload.value?.index === chapterIndex.value + 1,
+);
+
+const showAutoCurtain = computed(
+  () =>
+    autoRead.active.value &&
+    store.settings.autoReadMode !== 'timed' &&
+    !isScrollPageMode.value &&
+    !loadingChapter.value &&
+    hasNextAutoPage.value,
+);
+
+const curtainDisplayTitle = computed(() =>
+  isCurtainCrossingChapter.value
+    ? nextChapterPreload.value?.title || ''
+    : displayTitle.value,
+);
+
+const curtainParagraphs = computed(() =>
+  isCurtainCrossingChapter.value
+    ? nextChapterPreload.value?.paragraphs || []
+    : paragraphs.value,
+);
+
+function buildPagedArticleStyle(pageIndex: number, disableAnim: boolean): Record<string, string> {
   const s = store.settings;
   const weightMap = { light: '300', normal: '400', bold: '600' } as const;
+  const padTop = s.readerPaddingTop ?? 24;
+  const padBottom = s.readerPaddingBottom ?? 24;
+  const padLeft = s.readerPaddingLeft ?? 36;
+  const padRight = s.readerPaddingRight ?? 36;
+
   const base: Record<string, string> = {
     fontFamily: s.fontFamily,
     fontWeight: weightMap[s.fontWeight || 'normal'],
     fontSize: `${s.fontSize}px`,
     lineHeight: String(s.lineHeight),
     letterSpacing: `${s.letterSpacing}px`,
-    paddingTop: `${s.readerPaddingTop ?? 24}px`,
-    paddingBottom: `${s.readerPaddingBottom ?? 24}px`,
-    paddingLeft: `${s.readerPaddingLeft ?? 36}px`,
-    paddingRight: `${s.readerPaddingRight ?? 36}px`,
+    paddingTop: `${padTop}px`,
+    paddingBottom: `${padBottom}px`,
   };
   if (s.textShadow > 0) {
     const alpha = Math.min(0.65, (s.textShadow / 100) * 0.65);
     base.textShadow = `0 1px 2px rgba(0, 0, 0, ${alpha.toFixed(2)})`;
   }
-  if (s.pageMode === 'scroll') {
+
+  if (isScrollPageMode.value) {
+    base.paddingLeft = `${padLeft}px`;
+    base.paddingRight = `${padRight}px`;
     base.maxWidth = `${s.pageWidth}px`;
-  } else {
-    const ms = Math.max(0, Math.min(2000, s.pageAnimSpeed ?? 300));
-    base.transition = s.pageAnim === 'none' ? 'none' : `transform ${ms}ms cubic-bezier(0.22, 1, 0.36, 1)`;
-    base.transform = `translateX(calc(-${currentPage.value} * (100% + 48px)))`;
+    return base;
   }
+
+  // 像素精确的左右分页布局：每一页精确占据 viewportW 宽度，翻页步进 = viewportW（单页与双页统一零漂移）
+  const pageBoxW = Math.max(320, viewportW.value);
+  if (isDoublePage.value) {
+    const gap = Math.max(40, Math.round((padLeft + padRight) / 2));
+    const halfGap = Math.round(gap / 2);
+    const colW = Math.max(140, (pageBoxW - gap * 2) / 2);
+    base.width = `${pageBoxW}px`;
+    base.height = '100%';
+    base.paddingLeft = `${halfGap}px`;
+    base.paddingRight = `${halfGap}px`;
+    base.columnWidth = `${colW}px`;
+    base.columnCount = 'auto';
+    base.columnGap = `${gap}px`;
+    base.columnFill = 'auto';
+  } else {
+    const safeLeft = Math.min(padLeft, Math.floor(pageBoxW * 0.25));
+    const safeRight = Math.min(padRight, Math.floor(pageBoxW * 0.25));
+    const gap = Math.max(24, safeLeft + safeRight);
+    const colW = Math.max(200, pageBoxW - gap);
+    base.width = `${pageBoxW}px`;
+    base.height = '100%';
+    base.paddingLeft = `${safeLeft}px`;
+    base.paddingRight = `${safeRight}px`;
+    base.columnWidth = `${colW}px`;
+    base.columnCount = 'auto';
+    base.columnGap = `${gap}px`;
+    base.columnFill = 'auto';
+  }
+
+  const ms = Math.max(0, Math.min(2000, s.pageAnimSpeed ?? 300));
+  base.transition =
+    disableAnim || s.pageAnim === 'none'
+      ? 'none'
+      : `transform ${ms}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+  base.transform = `translate3d(-${pageIndex * pageBoxW}px, 0, 0)`;
   return base;
-});
+}
+
+const articleStyle = computed(() =>
+  buildPagedArticleStyle(currentPage.value, instantPageTurn.value),
+);
+
+const curtainArticleStyle = computed(() =>
+  buildPagedArticleStyle(isCurtainCrossingChapter.value ? 0 : currentPage.value + 1, true),
+);
 
 const paraStyle = computed(() => {
   const s = store.settings;
@@ -854,13 +993,22 @@ const autoRead = useAutoRead({
   scrollEl: scrollRef,
   getSpeedSeconds: () => store.settings.autoReadSpeed || 10,
   getMode: () => (store.settings.autoReadMode === 'timed' ? 'timed' : 'scroll'),
-  isScrollPageMode: () => store.settings.pageMode === 'scroll',
+  isScrollPageMode: () => isScrollPageMode.value,
   getPauseOnWheel: () => store.settings.autoReadPauseOnWheel,
   getResumeDelayMs: () => store.settings.autoReadResumeDelayMs,
-  onNextPage: async () => {
+  onNextPage: async (instant) => {
     const beforeCh = chapterIndex.value;
     const beforePage = currentPage.value;
-    await turnPage(1);
+    if (instant) {
+      instantPageTurn.value = true;
+    }
+    await turnPage(1, instant);
+    await nextTick();
+    if (instant) {
+      requestAnimationFrame(() => {
+        instantPageTurn.value = false;
+      });
+    }
     return chapterIndex.value !== beforeCh || currentPage.value !== beforePage;
   },
   onChapterEnd: async () => {
@@ -919,33 +1067,61 @@ const tts = useTtsPlayer({
 // ==================== Pagination & Navigation ====================
 function recalcPagination() {
   nextTick(() => {
-    if (store.settings.pageMode === 'scroll' || !scrollRef.value || !articleRef.value) {
+    if (scrollRef.value && scrollRef.value.clientWidth > 0) {
+      viewportW.value = scrollRef.value.clientWidth;
+    }
+    if (isScrollPageMode.value || !scrollRef.value || !articleRef.value) {
       totalPages.value = 1;
       currentPage.value = 0;
       return;
     }
-    const pageStride = scrollRef.value.clientWidth + 48;
+    const pageBoxW = Math.max(320, viewportW.value);
     const totalW = articleRef.value.scrollWidth;
-    totalPages.value = Math.max(1, Math.ceil((totalW + 24) / Math.max(200, pageStride)));
+    totalPages.value = Math.max(1, Math.ceil((totalW - 8) / pageBoxW));
     if (currentPage.value >= totalPages.value) currentPage.value = totalPages.value - 1;
   });
 }
 
 watch(
   () => [
-    store.settings.pageMode,
+    store.settings.pageAnim,
+    store.settings.doublePageHorizontal,
     store.settings.fontSize,
     store.settings.lineHeight,
     store.settings.letterSpacing,
     store.settings.paragraphSpacing,
     store.settings.readerPaddingLeft,
     store.settings.readerPaddingRight,
+    store.settings.readerPaddingTop,
+    store.settings.readerPaddingBottom,
+    viewportW.value,
   ],
   () => recalcPagination(),
 );
 
-async function turnPage(delta: number) {
-  if (store.settings.pageMode === 'scroll') {
+async function preloadNextChapter(nextIdx: number) {
+  if (!book.value || nextIdx >= chapters.value.length) {
+    nextChapterPreload.value = null;
+    return;
+  }
+  if (nextChapterPreload.value?.index === nextIdx) return;
+  try {
+    const res = await window.legado.getChapterContent(book.value.bookUrl, nextIdx, false);
+    if (chapterIndex.value + 1 === nextIdx) {
+      nextChapterPreload.value = {
+        index: nextIdx,
+        title: chapters.value[nextIdx]?.title || '',
+        paragraphs: res.paragraphs,
+        audioUrl: res.audioUrl,
+      };
+    }
+  } catch {
+    // preload best-effort
+  }
+}
+
+async function turnPage(delta: number, instant = false) {
+  if (isScrollPageMode.value) {
     if (delta > 0) await goNextChapter();
     else await goPrevChapter();
     return;
@@ -954,7 +1130,30 @@ async function turnPage(delta: number) {
   if (next >= 0 && next < totalPages.value) {
     currentPage.value = next;
   } else if (next >= totalPages.value && chapterIndex.value < chapters.value.length - 1) {
-    await loadChapter(chapterIndex.value + 1);
+    const nextIdx = chapterIndex.value + 1;
+    // 若已预载下一章且无缝瞬切，直接切换避免闪烁
+    if (instant && nextChapterPreload.value?.index === nextIdx && book.value) {
+      const pre = nextChapterPreload.value;
+      chapterIndex.value = nextIdx;
+      currentPage.value = 0;
+      paragraphs.value = pre.paragraphs;
+      chapterAudioUrl.value = pre.audioUrl;
+      nextChapterPreload.value = null;
+      recalcPagination();
+      void preloadNextChapter(nextIdx + 1);
+      const ch = chapters.value[nextIdx];
+      void window.legado
+        .saveBook({
+          ...book.value,
+          durChapterIndex: nextIdx,
+          durChapterTitle: ch?.title || '',
+          durChapterTime: Date.now(),
+          totalChapterNum: chapters.value.length,
+        })
+        .then(() => store.reloadBooks());
+      return;
+    }
+    await loadChapter(nextIdx);
     currentPage.value = 0;
   } else if (next < 0 && chapterIndex.value > 0) {
     await loadChapter(chapterIndex.value - 1);
@@ -968,7 +1167,7 @@ async function turnPage(delta: number) {
 let wheelCooldown = 0;
 function onViewportWheel(ev: WheelEvent) {
   autoRead.notifyUserScroll();
-  if (store.settings.pageMode !== 'scroll' && store.settings.mouseWheelPage) {
+  if (!isScrollPageMode.value && store.settings.mouseWheelPage) {
     ev.preventDefault();
     const now = Date.now();
     if (now - wheelCooldown < 220) return;
@@ -985,18 +1184,18 @@ function onCanvasClick(ev: MouseEvent) {
     activeSheet.value = null;
     return;
   }
+  // 1:1 对齐 ReadView.setRect9x()：左 33% 上一页 / 中 33% 菜单(自动阅读中弹 AutoReadSheet) / 右 33% 下一页
   const ratio = ev.clientX / window.innerWidth;
-  if (store.settings.pageMode !== 'scroll') {
-    if (ratio < 0.25) {
+  if (!isScrollPageMode.value) {
+    if (ratio < 0.33) {
       void turnPage(-1);
       return;
     }
-    if (ratio > 0.75) {
+    if (ratio > 0.67) {
       void turnPage(1);
       return;
     }
   }
-  // Exact legadoC behavior: clicking center while auto-reading opens AutoReadDialog!
   if (autoRead.active.value) {
     activeSheet.value = 'auto';
   } else {
@@ -1038,7 +1237,9 @@ async function loadChapter(idx: number, force = false) {
     chapterAudioUrl.value = res.audioUrl;
     illustrations.value = await window.legado.getIllustrations(book.value.bookUrl, idx);
     if (scrollRef.value) scrollRef.value.scrollTop = 0;
+    nextChapterPreload.value = null;
     recalcPagination();
+    void preloadNextChapter(idx + 1);
     cachedChapterIndices.value = await window.legado.getCachedChapterIndices(book.value.bookUrl);
 
     const ch = chapters.value[idx];
@@ -1788,10 +1989,22 @@ let readStartTs = Date.now();
 let readTrackTimer: ReturnType<typeof setInterval> | null = null;
 let clockTimer: ReturnType<typeof setInterval> | null = null;
 let offAiChunk: (() => void) | null = null;
+let resizeObs: ResizeObserver | null = null;
 
 onMounted(() => {
   updateClock();
   clockTimer = setInterval(updateClock, 15000);
+  if (scrollRef.value) {
+    viewportW.value = scrollRef.value.clientWidth || window.innerWidth;
+    resizeObs = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w && w > 0) {
+        viewportW.value = Math.round(w);
+        recalcPagination();
+      }
+    });
+    resizeObs.observe(scrollRef.value);
+  }
   void initReader();
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('resize', recalcPagination);
@@ -1820,6 +2033,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown);
   window.removeEventListener('resize', recalcPagination);
+  resizeObs?.disconnect();
   if (readTrackTimer) clearInterval(readTrackTimer);
   if (clockTimer) clearInterval(clockTimer);
   offAiChunk?.();
@@ -1860,14 +2074,32 @@ onBeforeUnmount(() => {
   z-index: 55;
 }
 
+.rd-stage {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.rd-auto-curtain {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  overflow: hidden;
+  pointer-events: none;
+  will-change: clip-path;
+}
+
 .auto-scan-line {
-  position: fixed;
+  position: absolute;
   left: 0;
   right: 0;
-  height: 2px;
+  height: 1.5px;
   background: var(--rd-accent);
-  box-shadow: 0 0 8px var(--rd-accent);
-  z-index: 50;
+  box-shadow: 0 0 6px var(--rd-accent);
+  z-index: 25;
   pointer-events: none;
 }
 
@@ -1938,9 +2170,8 @@ onBeforeUnmount(() => {
 .rd-viewport {
   position: relative;
   z-index: 1;
-  flex: 1;
-  min-height: 0;
   width: 100%;
+  height: 100%;
 }
 
 .rd-viewport.mode-scroll {
@@ -1949,21 +2180,14 @@ onBeforeUnmount(() => {
 
 .rd-viewport.mode-paged {
   overflow: hidden;
-  padding: 0 24px;
 }
 
 .rd-viewport.mode-paged .rd-article {
-  height: 100%;
-  column-count: 1;
-  column-width: calc(100vw - 48px);
-  column-gap: 48px;
-  column-fill: auto;
+  box-sizing: border-box;
+  margin: 0;
 }
 
 .rd-viewport.mode-double .rd-article {
-  column-count: 2;
-  column-width: auto;
-  column-gap: 56px;
   column-rule: 1px solid rgba(128, 128, 128, 0.16);
 }
 

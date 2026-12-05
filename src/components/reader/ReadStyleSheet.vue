@@ -307,6 +307,9 @@
                 {{ a.label }}
               </button>
             </div>
+            <div class="ss-anim-hint">
+              与原版一致：覆盖 / 微读 / 滑动 / 仿真 / 无动画 为左右翻页，滚动 为上下翻页
+            </div>
 
             <div class="ss-row">
               <span class="ss-label">横屏双页（桌面宽屏双栏）</span>
@@ -793,6 +796,12 @@ function resetToDefault() {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
+}
+
+.ss-anim-hint {
+  font-size: 11.5px;
+  color: var(--lc-text-muted);
+  margin-top: -4px;
 }
 
 .ss-anim-btn {

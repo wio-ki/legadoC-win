@@ -150,6 +150,16 @@ export class LegadoStore {
     if (!Number.isFinite(settings.autoReadSpeed) || settings.autoReadSpeed < 1 || settings.autoReadSpeed > 120) {
       settings.autoReadSpeed = 10;
     }
+    // 1:1 对齐 ReadView.kt: isScroll = (pageAnim == scroll)，避免旧版本 settings.json 的 pageMode='scroll' 覆盖新默认左右翻页
+    if (!rawSettings.pageAnim) {
+      settings.pageAnim = 'cover';
+    }
+    settings.pageMode =
+      settings.pageAnim === 'scroll'
+        ? 'scroll'
+        : settings.doublePageHorizontal
+          ? 'double'
+          : 'paged';
 
     const rawGroups = readJsonSafe<BookGroup[]>(this.tablePath('bookGroups'), []);
     const mergedGroups = [...BUILTIN_GROUPS];
