@@ -139,13 +139,17 @@
 
       <!-- 网格视图 -->
       <div v-else-if="store.settings.bookshelfLayout === 'grid'" class="shelf-grid">
-        <!-- 嵌套合集卡片（4 图拼贴封面，对齐阅读C 截图1-3） -->
+        <!-- 嵌套合集卡片（4 图拼贴封面 + 支持直接拖拽书籍移入） -->
         <div
           v-for="col in childCollections"
           :key="col.id"
           class="col-card"
+          :class="{ 'drop-target': dragHoverColId === col.id }"
           @click="enterCollection(col.id)"
           @contextmenu.prevent="openCollectionMenu(col)"
+          @dragover.prevent="dragHoverColId = col.id"
+          @dragleave="dragHoverColId === col.id && (dragHoverColId = null)"
+          @drop.prevent.stop="onDropBookToCollection(col.id)"
         >
           <div class="col-collage lc-surface">
             <div v-for="(coverBook, idx) in getCollectionPreviewBooks(col)" :key="idx" class="mini-cover">
@@ -164,12 +168,21 @@
           <div class="card-sub">{{ countCollectionBooks(col) }} 本</div>
         </div>
 
-        <!-- 书籍卡片 -->
+        <!-- 书籍卡片（支持拖入合集 / 拖到另一本书合并建合集） -->
         <div
           v-for="item in visibleBooks"
           :key="item.shelfKey"
           class="book-card"
-          :class="{ selected: selectedUrls.has(item.book.bookUrl) }"
+          :class="{
+            selected: selectedUrls.has(item.book.bookUrl),
+            'drop-target': dragHoverBookUrl === item.book.bookUrl,
+          }"
+          draggable="true"
+          @dragstart="onBookDragStart(item.book.bookUrl, $event)"
+          @dragend="onBookDragEnd"
+          @dragover.prevent="draggingBookUrl && draggingBookUrl !== item.book.bookUrl && (dragHoverBookUrl = item.book.bookUrl)"
+          @dragleave="dragHoverBookUrl === item.book.bookUrl && (dragHoverBookUrl = null)"
+          @drop.prevent.stop="onDropBookOnBook(item.book.bookUrl)"
           @click="onBookClick(item)"
           @contextmenu.prevent="openBookDetail(item.book)"
         >
@@ -356,6 +369,12 @@
         <button v-if="detailBook" class="lc-btn danger" @click="removeSingleBook(detailBook)">
           移出书架
         </button>
+        <button v-if="detailBook" class="lc-btn" @click="exportSingleBook(detailBook, 'txt')">
+          导出 TXT
+        </button>
+        <button v-if="detailBook" class="lc-btn" @click="exportSingleBook(detailBook, 'zip')">
+          导出 TXT-ZIP
+        </button>
         <button v-if="detailBook" class="lc-btn" @click="cacheNext50(detailBook)">
           缓存后 50 章
         </button>
@@ -415,6 +434,9 @@ const newGroupDialog = ref(false);
 const newGroupName = ref('');
 const detailDialogOpen = ref(false);
 const detailBook = ref<Book | null>(null);
+const draggingBookUrl = ref<string | null>(null);
+const dragHoverColId = ref<string | null>(null);
+const dragHoverBookUrl = ref<string | null>(null);
 
 const currentCollection = computed(() =>
   currentCollectionId.value
@@ -559,17 +581,90 @@ function toggleLayout() {
 
 async function pickLocalBooks() {
   const paths = await window.legado.pickFiles({
-    title: '选择本地电子书（TXT / EPUB / CBZ 漫画）',
+    title: '选择本地电子书（TXT / EPUB / CBZ 漫画 / 阅读C TXT-ZIP 归档）',
     multi: true,
-    filters: [{ name: '电子书与漫画', extensions: ['txt', 'epub', 'cbz', 'zip'] }],
+    filters: [{ name: '电子书 / 漫画 / 归档', extensions: ['txt', 'epub', 'cbz', 'zip'] }],
   });
   if (!paths.length) return;
+  let count = 0;
   try {
-    const imported = await window.legado.importLocalBooks(paths);
+    for (const p of paths) {
+      if (p.toLowerCase().endsWith('.zip')) {
+        try {
+          await window.legado.importBookArchiveZip(p);
+          count++;
+          continue;
+        } catch {
+          // fallback to CBZ manga zip importer
+        }
+      }
+      await window.legado.importLocalBooks([p]);
+      count++;
+    }
     await store.reloadBooks();
-    store.toast(`成功导入 ${imported.length} 本本地书籍`, 'success');
+    store.toast(`成功导入 ${count} 本本地书籍`, 'success');
   } catch (e) {
     store.toast(`导入失败: ${(e as Error).message}`, 'error');
+  }
+}
+
+function onBookDragStart(bookUrl: string, ev: DragEvent) {
+  draggingBookUrl.value = bookUrl;
+  ev.dataTransfer?.setData('text/plain', bookUrl);
+}
+
+function onBookDragEnd() {
+  draggingBookUrl.value = null;
+  dragHoverColId.value = null;
+  dragHoverBookUrl.value = null;
+}
+
+async function onDropBookToCollection(colId: string) {
+  const srcUrl = draggingBookUrl.value;
+  onBookDragEnd();
+  if (!srcUrl) return;
+  const targets = selectedUrls.value.has(srcUrl) ? Array.from(selectedUrls.value) : [srcUrl];
+  await window.legado.moveBooksToCollection(targets, colId);
+  await store.reloadBooks();
+  store.toast(`已拖入合集 (${targets.length} 本)`, 'success');
+}
+
+async function onDropBookOnBook(targetBookUrl: string) {
+  const srcUrl = draggingBookUrl.value;
+  onBookDragEnd();
+  if (!srcUrl || srcUrl === targetBookUrl) return;
+  const col: BookCollection = {
+    id: `col_${Date.now()}`,
+    name: `合集 ${store.collections.length + 1}`,
+    parentId: currentCollectionId.value,
+    order: store.collections.length,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    bookUrls: [],
+  };
+  await window.legado.saveCollection(col);
+  await window.legado.moveBooksToCollection([srcUrl, targetBookUrl], col.id);
+  await store.reloadBooks();
+  store.toast(`已合并创建「${col.name}」`, 'success');
+}
+
+async function exportSingleBook(book: Book, format: 'txt' | 'zip') {
+  const safeName = book.name.replace(/[\\/:*?"<>|]/g, '_');
+  const dest = await window.legado.pickSaveFile({
+    title: format === 'zip' ? '导出阅读C 完整归档 TXT-ZIP' : '导出纯文本 TXT',
+    defaultName: `${safeName}.${format}`,
+    filters: [{ name: format.toUpperCase(), extensions: [format] }],
+  });
+  if (!dest) return;
+  try {
+    const res = await window.legado.exportBookFile(book.bookUrl, dest, format);
+    store.toast(
+      `导出完成：成功 ${res.exported}/${res.planned} 章（${Math.round(res.size / 1024)} KB）`,
+      'success',
+      3800,
+    );
+  } catch (e) {
+    store.toast(`导出失败: ${(e as Error).message}`, 'error');
   }
 }
 
@@ -886,6 +981,14 @@ async function cacheNext50(book: Book) {
 .book-card:hover,
 .col-card:hover {
   transform: translateY(-3px);
+}
+
+.book-card.drop-target,
+.col-card.drop-target {
+  outline: 2px solid var(--lc-accent);
+  outline-offset: 4px;
+  border-radius: 12px;
+  transform: scale(1.03);
 }
 
 .cover-wrap {

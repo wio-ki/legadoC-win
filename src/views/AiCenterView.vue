@@ -138,18 +138,34 @@
           style="min-height: 110px"
           placeholder="点击左侧「生成提示词」自动组合素材，或直接输入生图画面描述..."
         />
-        <button class="lc-btn primary" :disabled="generating || !genPrompt.trim()" @click="runGenerateImage">
-          <ImagePlus :size="16" />
-          <span>{{ generating ? '正在绘制中...' : '生成插画' }}</span>
-        </button>
+        <div class="gen-btn-row">
+          <button class="lc-btn primary" :disabled="generating || !genPrompt.trim()" @click="runGenerateImage">
+            <ImagePlus :size="16" />
+            <span>{{ generating ? '正在绘制中...' : '生成插画' }}</span>
+          </button>
+          <button class="lc-btn" :disabled="generatingVideo || !genPrompt.trim()" @click="runGenerateVideo">
+            <span>{{ generatingVideo ? '视频生成中(约1分钟)...' : '生成视频 (智谱 CogVideoX)' }}</span>
+          </button>
+        </div>
 
         <h4 style="margin: 16px 0 8px">生成画廊 ({{ store.creationResults.length }})</h4>
         <div class="gallery-grid">
           <div v-for="res in store.creationResults" :key="res.id" class="gal-item lc-surface">
-            <img :src="res.imageUrl" :alt="res.prompt" class="gal-img" />
+            <video v-if="res.mediaKind === 'video'" :src="res.imageUrl" controls class="gal-img" />
+            <img v-else :src="res.imageUrl" :alt="res.prompt" class="gal-img" />
             <div class="gal-foot">
               <span class="gal-prompt" :title="res.prompt">{{ res.prompt }}</span>
-              <button class="lc-btn sm ghost danger" @click="deleteResult(res.id)">删除</button>
+              <div style="display: flex; gap: 4px">
+                <button
+                  v-if="res.mediaKind !== 'video' && store.activeBook"
+                  class="lc-btn sm ghost"
+                  title="一键插入当前阅读章节"
+                  @click="insertResultToCurrentBook(res)"
+                >
+                  插章
+                </button>
+                <button class="lc-btn sm ghost danger" @click="deleteResult(res.id)">删除</button>
+              </div>
             </div>
           </div>
         </div>
@@ -313,6 +329,7 @@ const selectedCreationProvider = ref(
 const genSize = ref('1024x1024');
 const genPrompt = ref('');
 const generating = ref(false);
+const generatingVideo = ref(false);
 
 const cardDialogOpen = ref(false);
 const cardZone = ref<CreationCardZone>('selectedText');
@@ -474,6 +491,36 @@ async function runGenerateImage() {
   } finally {
     generating.value = false;
   }
+}
+
+async function runGenerateVideo() {
+  generatingVideo.value = true;
+  try {
+    await window.legado.generateCreationVideo({ prompt: genPrompt.value.trim() });
+    store.creationResults = await window.legado.getCreationResults();
+    store.toast('AI 视频生成完成', 'success');
+  } catch (e) {
+    store.toast(`视频生成失败: ${(e as Error).message}`, 'error');
+  } finally {
+    generatingVideo.value = false;
+  }
+}
+
+async function insertResultToCurrentBook(res: { imageUrl: string; prompt: string }) {
+  const b = store.activeBook;
+  if (!b) return;
+  await window.legado.saveIllustration({
+    id: `ill_ai_${Date.now()}`,
+    bookUrl: b.bookUrl,
+    chapterIndex: b.durChapterIndex || 0,
+    paragraphIndex: 0,
+    anchorType: 'between_paragraphs',
+    layoutType: 'single',
+    images: [res.imageUrl],
+    note: `AI 创作：${res.prompt.slice(0, 32)}`,
+    createdAt: Date.now(),
+  });
+  store.toast(`已插入《${b.name}》第 ${(b.durChapterIndex || 0) + 1} 章`, 'success');
 }
 
 async function deleteResult(id: string) {
@@ -741,9 +788,11 @@ async function saveCreationProviders() {
   color: var(--lc-text-muted);
 }
 
-.gen-controls {
+.gen-controls,
+.gen-btn-row {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .gallery-grid {

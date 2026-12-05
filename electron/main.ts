@@ -21,6 +21,9 @@ import { TtsEngineService } from './engine/ttsEngine';
 import { AiEngineService } from './engine/aiEngine';
 import { RssEngineService } from './engine/rssEngine';
 import { BackupSyncService } from './engine/backupService';
+import { BookToolsService } from './engine/bookTools';
+import { CacheManagerService } from './engine/cacheManager';
+import { LegadoWebServer } from './engine/webServer';
 import { AppUpdaterService } from './updater';
 import log from './logger';
 import type {
@@ -60,7 +63,12 @@ let ttsEngine: TtsEngineService;
 let aiEngine: AiEngineService;
 let rssEngine: RssEngineService;
 let backupService: BackupSyncService;
+let bookTools: BookToolsService;
+let cacheManager: CacheManagerService;
+let webServer: LegadoWebServer;
 let updater: AppUpdaterService;
+let savedNormalBounds: Electron.Rectangle | null = null;
+let isMiniMode = false;
 
 function getIconPath(): string {
   const candidates = [
@@ -225,6 +233,24 @@ function registerIpcHandlers() {
       powerBlockerId = null;
     }
   });
+  ipcMain.handle('win:mini-mode', (_e, flag: boolean) => {
+    if (!mainWindow) return false;
+    isMiniMode = Boolean(flag);
+    if (isMiniMode) {
+      savedNormalBounds = mainWindow.getBounds();
+      mainWindow.setMinimumSize(340, 260);
+      mainWindow.setSize(440, 620);
+      mainWindow.setAlwaysOnTop(true);
+      mainWindow.setOpacity(Math.min(store.getSettings().windowOpacity, 0.92));
+    } else {
+      mainWindow.setMinimumSize(820, 600);
+      if (savedNormalBounds) mainWindow.setBounds(savedNormalBounds);
+      else mainWindow.setSize(1240, 820);
+      mainWindow.setAlwaysOnTop(store.getSettings().alwaysOnTop);
+      mainWindow.setOpacity(store.getSettings().windowOpacity);
+    }
+    return isMiniMode;
+  });
   ipcMain.handle('app:open-external', (_e, url: string) => shell.openExternal(url));
   ipcMain.handle('app:info', () => ({
     version: app.getVersion(),
@@ -352,6 +378,27 @@ function registerIpcHandlers() {
       return { done, failed };
     },
   );
+  ipcMain.handle(
+    'books:search-content',
+    (_e, bookUrl: string, query: string, opts?: { isRegex?: boolean }) =>
+      bookTools.searchInBook(bookUrl, query, opts),
+  );
+  ipcMain.handle(
+    'books:export',
+    (_e, bookUrl: string, destPath: string, format: 'txt' | 'zip') =>
+      bookTools.exportBook(bookUrl, destPath, format),
+  );
+  ipcMain.handle('books:import-archive', (_e, zipPath: string) =>
+    bookTools.importBookArchiveZip(zipPath),
+  );
+  ipcMain.handle('sources:debug', (_e, sourceUrl: string, keyword: string) =>
+    bookTools.debugBookSource(sourceUrl, keyword),
+  );
+  ipcMain.handle('sources:export-json', (_e, destPath: string) => {
+    const list = store.getBookSources();
+    fs.writeFileSync(destPath, JSON.stringify(list, null, 2), 'utf8');
+    return { count: list.length, filePath: destPath };
+  });
 
   // Book Sources
   ipcMain.handle('sources:list', () => store.getBookSources());
@@ -440,7 +487,31 @@ function registerIpcHandlers() {
   ipcMain.handle('tts:bindings-list', (_e, bookUrl?: string) => store.getTtsVoiceBindings(bookUrl));
   ipcMain.handle('tts:bindings-save', (_e, b: BookTtsVoiceBinding) => store.saveTtsVoiceBinding(b));
   ipcMain.handle('tts:bindings-delete', (_e, id: string) => store.deleteTtsVoiceBinding(id));
-  ipcMain.handle('tts:synthesize', (_e, opts) => ttsEngine.synthesize(opts));
+  ipcMain.handle('tts:synthesize', async (_e, opts) => {
+    const useCache = store.getSettings().ttsDiskCacheEnabled && opts.bookUrl;
+    if (useCache) {
+      const hit = cacheManager.getCachedTtsAudio(
+        opts.bookUrl,
+        opts.voiceId || '',
+        opts.rate ?? 1,
+        opts.text || '',
+      );
+      if (hit) {
+        return { audioBase64: hit, mimeType: 'audio/mpeg', usedEngine: opts.engine, fromCache: true };
+      }
+    }
+    const res = await ttsEngine.synthesize(opts);
+    if (useCache && res.audioBase64) {
+      cacheManager.saveCachedTtsAudio(
+        opts.bookUrl,
+        opts.voiceId || '',
+        opts.rate ?? 1,
+        opts.text || '',
+        res.audioBase64,
+      );
+    }
+    return { ...res, fromCache: false };
+  });
   ipcMain.handle(
     'tts:resolve-segment',
     (
@@ -451,6 +522,27 @@ function registerIpcHandlers() {
       fallbackVoiceId: string,
     ) => ttsEngine.resolveVoiceForSegment(bookUrl, segment, fallbackEngine, fallbackVoiceId),
   );
+
+  // Cache Manager
+  ipcMain.handle('cache:stats', () => cacheManager.getAllCacheStats());
+  ipcMain.handle('cache:tts', (_e, bookUrl: string, start: number, end: number) =>
+    cacheManager.cacheChapterTtsAudio(bookUrl, start, end),
+  );
+  ipcMain.handle('cache:reviews', (_e, bookUrl: string, start: number, end: number) =>
+    cacheManager.cacheChapterReviews(bookUrl, start, end),
+  );
+  ipcMain.handle(
+    'cache:clear',
+    (_e, bookUrl: string, scope: 'text' | 'tts' | 'reviews' | 'all') =>
+      cacheManager.clearBookCache(bookUrl, scope),
+  );
+
+  // Local Web Server
+  ipcMain.handle('web:status', () => webServer.getStatus());
+  ipcMain.handle('web:start', (_e, port?: number) =>
+    webServer.start(port || store.getSettings().webServerPort || 1122),
+  );
+  ipcMain.handle('web:stop', () => webServer.stop());
 
   // AI Suite
   ipcMain.handle('ai:providers-list', () => store.getAiProviders());
@@ -480,6 +572,7 @@ function registerIpcHandlers() {
     aiEngine.composeCreationPrompt(cards),
   );
   ipcMain.handle('ai:generate-image', (_e, params) => aiEngine.generateImage(params));
+  ipcMain.handle('ai:generate-video', (_e, params) => aiEngine.generateVideo(params));
 
   // RSS, Homepage, ReadRecord
   ipcMain.handle('rss:sources-list', () => store.getRssSources());
@@ -559,8 +652,14 @@ if (!gotLock) {
     aiEngine = new AiEngineService(store);
     rssEngine = new RssEngineService(store);
     backupService = new BackupSyncService(store);
+    bookTools = new BookToolsService(store, bookEngine);
+    cacheManager = new CacheManagerService(store, bookEngine, reviewEngine, ttsEngine);
+    webServer = new LegadoWebServer(store, bookEngine);
     const settings = store.getSettings();
     updater = new AppUpdaterService(settings.updateMirrorUrl, settings.updateAutoCheck);
+    if (settings.webServerAutoStart) {
+      webServer.start(settings.webServerPort || 1122).catch(() => undefined);
+    }
 
     registerIpcHandlers();
     createTray();
@@ -572,6 +671,7 @@ if (!gotLock) {
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
     if (powerBlockerId !== null) powerSaveBlocker.stop(powerBlockerId);
+    webServer?.stop().catch(() => undefined);
   });
 
   app.on('window-all-closed', () => {

@@ -453,9 +453,81 @@ export class AiEngineService {
       providerId: provider.id,
       model: provider.model,
       imageUrl,
+      mediaKind: 'image',
       bookUrl: params.bookUrl,
       chapterIndex: params.chapterIndex,
       paragraphIndex: params.paragraphIndex,
+      createdAt: Date.now(),
+    };
+    this.store.saveCreationResult(result);
+    return result;
+  }
+
+  /**
+   * 智谱 CogVideoX 视频生成（提交任务 + 异步轮询 + mp4 结果入库，对齐阅读C 2026-08-31）
+   */
+  async generateVideo(params: {
+    prompt: string;
+    apiKey?: string;
+    model?: string;
+    imageUrl?: string;
+  }): Promise<CreationResult> {
+    const zhipuProv = this.store
+      .getAiCreationProviders()
+      .find((p) => p.kind === 'zhipu' || p.id.includes('zhipu'));
+    const apiKey = params.apiKey || zhipuProv?.apiKey;
+    if (!apiKey) throw new Error('请先在 AI 创作设置中为智谱供应商填写 API Key');
+    const model = params.model || 'cogvideox-flash';
+
+    const submitRes = await fetch('https://open.bigmodel.cn/api/paas/v4/videos/generations', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        prompt: params.prompt,
+        ...(params.imageUrl ? { image_url: params.imageUrl } : {}),
+      }),
+    });
+    if (!submitRes.ok) {
+      const txt = await submitRes.text().catch(() => '');
+      throw new Error(`提交视频生成失败 (${submitRes.status}): ${txt.slice(0, 200)}`);
+    }
+    const submitData = (await submitRes.json()) as { id?: string };
+    if (!submitData.id) throw new Error('智谱未返回视频任务 ID');
+
+    // Poll async result up to 180s
+    let videoUrl = '';
+    for (let i = 0; i < 45; i++) {
+      await new Promise((r) => setTimeout(r, 4000));
+      const poll = await fetch(
+        `https://open.bigmodel.cn/api/paas/v4/async-result/${encodeURIComponent(submitData.id)}`,
+        { headers: { Authorization: `Bearer ${apiKey}` } },
+      );
+      if (!poll.ok) continue;
+      const pData = (await poll.json()) as {
+        task_status?: string;
+        video_result?: Array<{ url?: string }>;
+      };
+      if (pData.task_status === 'SUCCESS' && pData.video_result?.[0]?.url) {
+        videoUrl = pData.video_result[0].url;
+        break;
+      }
+      if (pData.task_status === 'FAIL') {
+        throw new Error('视频生成任务失败');
+      }
+    }
+    if (!videoUrl) throw new Error('视频生成等待超时');
+
+    const result: CreationResult = {
+      id: `crv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      prompt: params.prompt,
+      providerId: zhipuProv?.id || 'zhipu-video',
+      model,
+      imageUrl: videoUrl,
+      mediaKind: 'video',
       createdAt: Date.now(),
     };
     this.store.saveCreationResult(result);

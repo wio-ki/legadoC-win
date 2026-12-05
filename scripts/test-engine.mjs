@@ -30,6 +30,8 @@ await esbuild.build({
     'electron/engine/ruleParser.ts',
     'electron/engine/localBookParser.ts',
     'electron/engine/bookSourceEngine.ts',
+    'electron/engine/bookTools.ts',
+    'electron/engine/webServer.ts',
     'electron/store.ts',
   ],
   outdir: tmpDir,
@@ -56,6 +58,14 @@ const { LegadoStore } = await import(
 
 const { BookSourceEngine } = await import(
   `file:///${path.join(tmpDir, 'engine/bookSourceEngine.js').replace(/\\/g, '/')}`
+);
+
+const { BookToolsService } = await import(
+  `file:///${path.join(tmpDir, 'engine/bookTools.js').replace(/\\/g, '/')}`
+);
+
+const { LegadoWebServer } = await import(
+  `file:///${path.join(tmpDir, 'engine/webServer.js').replace(/\\/g, '/')}`
 );
 
 test('RuleParser supports CSS/Default, JSONPath, Regex, @js and java.* bridge', () => {
@@ -220,4 +230,92 @@ test('htmlToCleanText preserves review img/usehtml while stripping formatting ta
   const out = htmlToCleanText('<p>第一段<img src="bubble,{&quot;count&quot;:5}"></p><p>第二段</p>');
   assert.ok(out.includes('第一段<img'));
   assert.ok(out.includes('\n第二段'));
+});
+
+test('BookToolsService supports in-book search and TXT/TXT-ZIP roundtrip export/import', async () => {
+  const dataRoot = path.join(tmpDir, 'tools-db');
+  const store = new LegadoStore(dataRoot);
+  const engine = new BookSourceEngine(store);
+  const tools = new BookToolsService(store, engine);
+
+  const book = {
+    bookUrl: 'https://demo/b1',
+    tocUrl: '',
+    origin: 'src1',
+    originName: '测试源',
+    name: '修仙纪事',
+    author: '清风',
+    type: 8,
+    mediaType: 0,
+    group: 0,
+    latestChapterTime: 1,
+    lastCheckTime: 1,
+    lastCheckCount: 0,
+    totalChapterNum: 2,
+    durChapterIndex: 0,
+    durChapterPos: 0,
+    durChapterTime: 1,
+    canUpdate: true,
+    order: 0,
+    originOrder: 0,
+  };
+  store.saveBook(book);
+  store.saveChapters(book.bookUrl, [
+    { url: 'https://demo/c1', title: '第一章 灵气复苏', bookUrl: book.bookUrl, index: 0 },
+    { url: 'https://demo/c2', title: '第二章 剑出青冥', bookUrl: book.bookUrl, index: 1 },
+  ]);
+  store.saveChapterContent(book.bookUrl, 0, '少年握紧青锋剑，静听山风。\n灵气自东方涌来。');
+  store.saveChapterContent(book.bookUrl, 1, '一道剑光划破长空，青锋剑鸣不止。');
+
+  const hits = tools.searchInBook(book.bookUrl, '青锋剑');
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0].chapterIndex, 0);
+  assert.equal(hits[1].chapterIndex, 1);
+
+  const zipPath = path.join(tmpDir, 'export-test.zip');
+  const exp = await tools.exportBook(book.bookUrl, zipPath, 'zip');
+  assert.equal(exp.exported, 2);
+  assert.equal(exp.missing, 0);
+  assert.ok(fs.existsSync(zipPath));
+
+  const store2 = new LegadoStore(path.join(tmpDir, 'tools-db-2'));
+  const tools2 = new BookToolsService(store2, new BookSourceEngine(store2));
+  const reimported = await tools2.importBookArchiveZip(zipPath);
+  assert.equal(reimported.name, '修仙纪事');
+  assert.equal(store2.getChapters(reimported.bookUrl).length, 2);
+  assert.ok(store2.getChapterContent(reimported.bookUrl, 1)?.includes('青锋剑'));
+});
+
+test('LegadoWebServer exposes compatible /getBookshelf and /getBookSources endpoints', async () => {
+  const dataRoot = path.join(tmpDir, 'web-db');
+  const store = new LegadoStore(dataRoot);
+  const engine = new BookSourceEngine(store);
+  store.saveBookSources([
+    {
+      bookSourceUrl: 'https://src.example',
+      bookSourceName: '示例书源',
+      bookSourceType: 0,
+      customOrder: 0,
+      enabled: true,
+      enabledExplore: false,
+      lastUpdateTime: 1,
+      respondTime: 1000,
+      weight: 0,
+    },
+  ]);
+
+  const srv = new LegadoWebServer(store, engine);
+  const port = 18922 + Math.floor(Math.random() * 500);
+  const status = await srv.start(port);
+  assert.equal(status.running, true);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/getBookSources`);
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.isSuccess, true);
+    assert.equal(json.data.length, 1);
+    assert.equal(json.data[0].bookSourceName, '示例书源');
+  } finally {
+    await srv.stop();
+  }
 });

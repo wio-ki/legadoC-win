@@ -10,6 +10,7 @@ const api: LegadoApi = {
   setAlwaysOnTop: (flag) => ipcRenderer.invoke('win:always-on-top', flag),
   setWindowOpacity: (opacity) => ipcRenderer.invoke('win:opacity', opacity),
   setKeepScreenOn: (flag) => ipcRenderer.invoke('win:keep-screen-on', flag),
+  setMiniMode: (flag) => ipcRenderer.invoke('win:mini-mode', flag),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   getAppInfo: () => ipcRenderer.invoke('app:info'),
   getLogs: () => ipcRenderer.invoke('app:logs'),
@@ -50,6 +51,14 @@ const api: LegadoApi = {
   getCachedChapterIndices: (bookUrl) => ipcRenderer.invoke('chapters:cached-indices', bookUrl),
   cacheChaptersBatch: (bookUrl, start, end) =>
     ipcRenderer.invoke('chapters:cache-batch', bookUrl, start, end),
+  searchInBook: (bookUrl, query, opts) =>
+    ipcRenderer.invoke('books:search-content', bookUrl, query, opts),
+  exportBookFile: (bookUrl, destPath, format) =>
+    ipcRenderer.invoke('books:export', bookUrl, destPath, format),
+  importBookArchiveZip: (zipPath) => ipcRenderer.invoke('books:import-archive', zipPath),
+  debugBookSource: (sourceUrl, keyword) =>
+    ipcRenderer.invoke('sources:debug', sourceUrl, keyword),
+  exportBookSourcesJson: (destPath) => ipcRenderer.invoke('sources:export-json', destPath),
 
   // Book Sources
   getBookSources: () => ipcRenderer.invoke('sources:list'),
@@ -105,6 +114,19 @@ const api: LegadoApi = {
   resolveVoiceForSegment: (bookUrl, segment, fallbackEngine, fallbackVoiceId) =>
     ipcRenderer.invoke('tts:resolve-segment', bookUrl, segment, fallbackEngine, fallbackVoiceId),
 
+  // Cache Manager
+  getAllCacheStats: () => ipcRenderer.invoke('cache:stats'),
+  cacheChapterTtsAudio: (bookUrl, start, end) =>
+    ipcRenderer.invoke('cache:tts', bookUrl, start, end),
+  cacheChapterReviews: (bookUrl, start, end) =>
+    ipcRenderer.invoke('cache:reviews', bookUrl, start, end),
+  clearBookCache: (bookUrl, scope) => ipcRenderer.invoke('cache:clear', bookUrl, scope),
+
+  // Local Web Server
+  getWebServerStatus: () => ipcRenderer.invoke('web:status'),
+  startWebServer: (port) => ipcRenderer.invoke('web:start', port),
+  stopWebServer: () => ipcRenderer.invoke('web:stop'),
+
   // AI Suite
   getAiProviders: () => ipcRenderer.invoke('ai:providers-list'),
   saveAiProviders: (providers) => ipcRenderer.invoke('ai:providers-save', providers),
@@ -129,6 +151,7 @@ const api: LegadoApi = {
   deleteCreationResult: (id) => ipcRenderer.invoke('ai:results-delete', id),
   composeCreationPrompt: (cards) => ipcRenderer.invoke('ai:compose-prompt', cards),
   generateCreationImage: (params) => ipcRenderer.invoke('ai:generate-image', params),
+  generateCreationVideo: (params) => ipcRenderer.invoke('ai:generate-video', params),
 
   // RSS, Homepage, ReadRecord
   getRssSources: () => ipcRenderer.invoke('rss:sources-list'),

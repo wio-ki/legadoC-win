@@ -13,6 +13,7 @@
         <button class="lc-btn sm" @click="importUrlOpen = true">网址导入</button>
         <button class="lc-btn sm" @click="importLocalFile">文件导入</button>
         <button class="lc-btn sm" @click="pasteOpen = true">粘贴 JSON</button>
+        <button class="lc-btn sm" @click="exportSources">导出 JSON</button>
         <button class="lc-btn sm primary" @click="openNewSource">新建书源</button>
       </div>
     </div>
@@ -34,6 +35,7 @@
           <div class="src-url">{{ src.bookSourceUrl }}</div>
         </div>
         <div class="src-ops">
+          <button class="lc-btn sm" @click="openDebugger(src)">调试</button>
           <button v-if="src.loginUrl || src.loginUi" class="lc-btn sm" @click="openLogin(src)">
             登录
           </button>
@@ -118,6 +120,35 @@
         <button class="lc-btn" @click="loginOpen = false">关闭</button>
       </template>
     </GlassDialog>
+
+    <!-- 书源全链路调试器（搜索 -> 详情 -> 目录 -> 首章正文实测） -->
+    <GlassDialog v-model:open="debugOpen" :title="`书源调试 · ${debugSource?.bookSourceName || ''}`" width="600px">
+      <div class="debug-body">
+        <div class="debug-bar">
+          <input
+            v-model="debugKeyword"
+            class="lc-input"
+            placeholder="输入测试书名（如：剑来 / 诡秘之主）"
+            @keydown.enter="runSourceDebug"
+          />
+          <button class="lc-btn primary" :disabled="debugging" @click="runSourceDebug">
+            {{ debugging ? '测试中...' : '开始全链路测试' }}
+          </button>
+        </div>
+        <div v-for="s in debugSteps" :key="s.stage" class="debug-step lc-surface">
+          <div class="ds-head">
+            <strong>{{ s.stage }}</strong>
+            <span class="lc-badge" :style="{ color: s.ok ? 'var(--lc-success)' : 'var(--lc-danger)' }">
+              {{ s.ok ? '通过' : '失败' }} · {{ s.ms }}ms
+            </span>
+          </div>
+          <div class="ds-detail">{{ s.detail }}</div>
+        </div>
+      </div>
+      <template #footer>
+        <button class="lc-btn" @click="debugOpen = false">关闭</button>
+      </template>
+    </GlassDialog>
   </div>
 </template>
 
@@ -144,6 +175,12 @@ const loginOpen = ref(false);
 const loginSource = ref<BookSource | null>(null);
 const loginUiRows = ref<RowUi[]>([]);
 const loginFormValues = reactive<Record<string, string>>({});
+
+const debugOpen = ref(false);
+const debugSource = ref<BookSource | null>(null);
+const debugKeyword = ref('剑来');
+const debugging = ref(false);
+const debugSteps = ref<Array<{ stage: string; ok: boolean; ms: number; detail: string }>>([]);
 
 const enabledCount = computed(() => store.bookSources.filter((s) => s.enabled).length);
 const filtered = computed(() => {
@@ -296,6 +333,41 @@ async function runLoginUiAction(actionJs: string) {
   );
   store.toast(res.output || (res.ok ? '执行完成' : '执行失败'), res.ok ? 'success' : 'error');
 }
+
+function openDebugger(src: BookSource) {
+  debugSource.value = src;
+  debugKeyword.value = src.ruleSearch?.checkKeyWord || '剑来';
+  debugSteps.value = [];
+  debugOpen.value = true;
+}
+
+async function runSourceDebug() {
+  if (!debugSource.value) return;
+  debugging.value = true;
+  debugSteps.value = [];
+  try {
+    const res = await window.legado.debugBookSource(
+      debugSource.value.bookSourceUrl,
+      debugKeyword.value.trim(),
+    );
+    debugSteps.value = res.steps;
+  } catch (e) {
+    store.toast(`调试出错: ${(e as Error).message}`, 'error');
+  } finally {
+    debugging.value = false;
+  }
+}
+
+async function exportSources() {
+  const dest = await window.legado.pickSaveFile({
+    title: '导出全部书源 JSON',
+    defaultName: `legadoC-bookSources-${new Date().toISOString().slice(0, 10)}.json`,
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+  });
+  if (!dest) return;
+  const res = await window.legado.exportBookSourcesJson(dest);
+  store.toast(`已导出 ${res.count} 个书源`, 'success');
+}
 </script>
 
 <style scoped>
@@ -400,5 +472,35 @@ async function runLoginUiAction(actionJs: string) {
   flex-direction: column;
   gap: 4px;
   font-size: 12.5px;
+}
+
+.debug-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.debug-bar {
+  display: flex;
+  gap: 8px;
+}
+
+.debug-step {
+  padding: 10px 12px;
+}
+
+.ds-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+  font-size: 13px;
+}
+
+.ds-detail {
+  font-size: 12px;
+  color: var(--lc-text-secondary);
+  word-break: break-all;
+  user-select: text;
 }
 </style>

@@ -23,6 +23,24 @@
     <div class="tb-right lc-no-drag">
       <button
         class="lc-icon-btn"
+        title="全局命令面板 (Ctrl+K)"
+        @click="store.commandPaletteOpen = true"
+      >
+        <Command :size="15" />
+      </button>
+
+      <button
+        class="lc-icon-btn"
+        :class="{ 'is-active': store.miniMode }"
+        title="摸鱼迷你置顶浮窗模式"
+        @click="store.toggleMiniMode()"
+      >
+        <Minimize2 v-if="!store.miniMode" :size="15" />
+        <Maximize2 v-else :size="15" />
+      </button>
+
+      <button
+        class="lc-icon-btn"
         :title="store.effectiveTheme === 'dark' ? '切换日间模式' : '切换夜间模式'"
         @click="toggleTheme"
       >
@@ -65,7 +83,7 @@
 </template>
 
 <script setup lang="ts">
-import { Minus, Moon, PanelBottom, PanelLeft, Pin, Sparkles, Square, Sun, X } from 'lucide-vue-next';
+import { Command, Maximize2, Minimize2, Minus, Moon, PanelBottom, PanelLeft, Pin, Sparkles, Square, Sun, X } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
 
 const store = useAppStore();

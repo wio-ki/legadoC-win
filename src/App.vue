@@ -38,6 +38,7 @@
     </div>
 
     <UpdateBanner />
+    <CommandPalette />
 
     <!-- 全局玻璃 Toast 通知 -->
     <div class="toast-stack" aria-live="polite">
@@ -54,11 +55,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted } from 'vue';
 import { useAppStore } from '@/stores/appStore';
 import TitleBar from '@/components/TitleBar.vue';
 import GlassNavShell from '@/components/GlassNavShell.vue';
 import UpdateBanner from '@/components/UpdateBanner.vue';
+import CommandPalette from '@/components/CommandPalette.vue';
 import ShelfView from '@/views/ShelfView.vue';
 import HomepageView from '@/views/HomepageView.vue';
 import DiscoverView from '@/views/DiscoverView.vue';
@@ -74,8 +76,20 @@ import ReaderView from '@/views/ReaderView.vue';
 const store = useAppStore();
 const showNav = computed(() => store.ready && !store.subPage);
 
+function onGlobalKeyDown(ev: KeyboardEvent) {
+  if ((ev.ctrlKey || ev.metaKey) && (ev.key === 'k' || ev.key === 'K')) {
+    ev.preventDefault();
+    store.commandPaletteOpen = !store.commandPaletteOpen;
+  }
+}
+
 onMounted(() => {
   store.bootstrap();
+  window.addEventListener('keydown', onGlobalKeyDown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeyDown);
 });
 </script>
 

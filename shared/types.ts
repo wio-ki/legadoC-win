@@ -357,8 +357,11 @@ export interface HighlightRule {
   backgroundColor?: string;
   bold?: boolean;
   underline?: boolean;
+  underlineStyle?: 'none' | 'solid' | 'double' | 'wavy';
+  strikethrough?: boolean;
   enabled: boolean;
   scope?: string;
+  excludeScope?: string;
 }
 
 export interface BookIllustration {
@@ -548,7 +551,8 @@ export interface CreationResult {
   prompt: string;
   providerId: string;
   model: string;
-  imageUrl: string; // data URL or local file path
+  imageUrl: string; // data URL or local file path (or video URL for video)
+  mediaKind?: 'image' | 'video';
   bookUrl?: string;
   chapterIndex?: number;
   paragraphIndex?: number;
@@ -675,11 +679,13 @@ export interface AppSettings {
   paragraphSpacing: number;
   paragraphIndent: boolean;
   pageWidth: number; // px max-width in reader
-  pageMode: 'scroll' | 'paged'; // 上下无缝连读 / 仿真翻页
+  pageMode: 'scroll' | 'paged' | 'double'; // 上下无缝连读 / 单页翻页 / 宽屏双栏翻页
   showReviewBubbles: boolean;
+  reviewBubbleInvert: boolean; // 暗色背景评论气泡反色（对齐阅读C）
   autoDownloadReviews: boolean;
   showHeaderFooter: boolean;
   keepScreenOn: boolean;
+  customFonts: Array<{ name: string; filePath: string }>;
 
   // 番茄风自动阅读
   autoReadMode: 'scroll' | 'cover';
@@ -694,6 +700,7 @@ export interface AppSettings {
   ttsRate: number; // 0.5 - 2.5
   ttsVolume: number; // 0 - 1
   ttsMultiRoleEnabled: boolean;
+  ttsDiskCacheEnabled: boolean;
   ttsAutoNextChapter: boolean;
   ttsTimerMinutes: number;
 
@@ -718,6 +725,8 @@ export interface AppSettings {
   backupPassword: string;
   autoSyncProgress: boolean;
   phoneSyncUrl: string; // e.g. http://192.168.1.10:1122
+  webServerPort: number;
+  webServerAutoStart: boolean;
 
   // 软件内自动更新
   updateAutoCheck: boolean;

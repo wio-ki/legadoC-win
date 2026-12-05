@@ -29,11 +29,14 @@
         </div>
       </section>
 
-      <!-- ==================== 2. 高亮规则 ==================== -->
+      <!-- ==================== 2. 高亮规则（含 11 条阅读 Max/NG 预设） ==================== -->
       <section v-else-if="store.subPage === 'highlights'" class="hub-card lc-surface">
         <div class="row-head">
           <h3>正文高亮规则 ({{ store.highlightRules.length }})</h3>
-          <button class="lc-btn sm primary" @click="addHighlightRule">新增高亮</button>
+          <div class="chip-row">
+            <button class="lc-btn sm" @click="importPresetHighlights">一键导入 11 条预设规则</button>
+            <button class="lc-btn sm primary" @click="addHighlightRule">新增高亮</button>
+          </div>
         </div>
         <div v-for="h in store.highlightRules" :key="h.id" class="item-row">
           <input type="checkbox" :checked="h.enabled" @change="toggleHighlight(h)" />
@@ -42,6 +45,33 @@
             <div class="ir-sub">规则：<code>{{ h.pattern }}</code></div>
           </div>
           <button class="lc-btn sm danger" @click="deleteHighlight(h.id)">删除</button>
+        </div>
+      </section>
+
+      <!-- ==================== 2.5 离线缓存管理中心 ==================== -->
+      <section v-else-if="store.subPage === 'cache'" class="hub-card lc-surface">
+        <div class="row-head">
+          <h3>离线缓存管理（正文 / 评论快照 / TTS 音频）</h3>
+          <button class="lc-btn sm" @click="loadCacheStats">刷新统计</button>
+        </div>
+        <div v-if="cacheStats.length === 0" class="lc-empty" style="padding: 24px">
+          书架暂无书籍可管理缓存
+        </div>
+        <div v-for="item in cacheStats" :key="item.bookUrl" class="item-row">
+          <div class="ir-main">
+            <strong>{{ item.bookName }}</strong>
+            <div class="ir-sub">
+              正文已缓存 {{ item.cachedChapters }} / {{ item.totalChapters || '?' }} 章 ·
+              评论快照 {{ item.reviewSnapshots }} 份 ·
+              TTS 音频 {{ item.ttsAudioFiles }} 段 ({{ Math.round(item.ttsSizeBytes / 1024) }} KB)
+            </div>
+          </div>
+          <div class="chip-row">
+            <button class="lc-btn sm" @click="batchCacheText(item.bookUrl)">缓存50章</button>
+            <button class="lc-btn sm" @click="batchCacheReviews(item.bookUrl)">缓存段评</button>
+            <button class="lc-btn sm" @click="batchCacheTts(item.bookUrl)">缓存TTS</button>
+            <button class="lc-btn sm danger" @click="clearCacheForBook(item.bookUrl)">清空</button>
+          </div>
         </div>
       </section>
 
@@ -93,6 +123,14 @@
                 @change="store.saveSettings({ ttsMultiRoleEnabled: ($event.target as HTMLInputElement).checked })"
               />
               <span>开启 AI 多角色分镜朗读（自动区分旁白 / 男女对白切换音色）</span>
+            </label>
+            <label class="inline-check">
+              <input
+                type="checkbox"
+                :checked="store.settings.ttsDiskCacheEnabled"
+                @change="store.saveSettings({ ttsDiskCacheEnabled: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>开启 TTS 音频本地磁盘缓存（已朗读或预缓存段落离线秒播）</span>
             </label>
           </div>
         </div>
@@ -264,6 +302,41 @@
             <button class="lc-btn primary" @click="syncFromPhone">一键拉取手机端数据</button>
           </div>
         </div>
+
+        <div class="hub-card lc-surface">
+          <h3>Windows 端内置 Web 服务（手机端反向同步）</h3>
+          <p class="ir-sub">
+            启动后，手机端阅读C 可直接填写下方局域网地址同步 Windows 端的书架、书源与正文（兼容阅读 3.0 / C Web 协议）：
+          </p>
+          <div class="chip-row" style="margin-bottom: 10px">
+            <input
+              v-model.number="webPort"
+              type="number"
+              class="lc-input"
+              style="width: 110px"
+              placeholder="1122"
+            />
+            <button
+              class="lc-btn"
+              :class="{ primary: !webStatus.running, danger: webStatus.running }"
+              @click="toggleWebServer"
+            >
+              {{ webStatus.running ? '停止 Web 服务' : '启动 Web 服务' }}
+            </button>
+            <label class="inline-check">
+              <input
+                type="checkbox"
+                :checked="store.settings.webServerAutoStart"
+                @change="store.saveSettings({ webServerAutoStart: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>随应用启动自动开启</span>
+            </label>
+          </div>
+          <div v-if="webStatus.running" class="upd-status-box">
+            <div><strong>服务运行中</strong>，手机端可用以下地址连接：</div>
+            <div v-for="u in webStatus.urls" :key="u"><code>{{ u }}</code></div>
+          </div>
+        </div>
       </section>
 
       <!-- ==================== 6. 软件内自动更新 ==================== -->
@@ -345,6 +418,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { ArrowLeft } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
+import { PRESET_HIGHLIGHT_RULES } from '../../shared/defaults';
 import type {
   GlassEffectMode,
   HighlightRule,
@@ -369,12 +443,30 @@ const wdPass = ref(store.settings.webdavPassword);
 const wdFiles = ref<string[]>([]);
 const phoneUrl = ref(store.settings.phoneSyncUrl);
 const mirrorUrl = ref(store.settings.updateMirrorUrl);
+const webPort = ref(store.settings.webServerPort || 1122);
+const webStatus = ref<{ running: boolean; port: number; urls: string[] }>({
+  running: false,
+  port: 1122,
+  urls: [],
+});
+const cacheStats = ref<
+  Array<{
+    bookUrl: string;
+    bookName: string;
+    totalChapters: number;
+    cachedChapters: number;
+    ttsAudioFiles: number;
+    ttsSizeBytes: number;
+    reviewSnapshots: number;
+  }>
+>([]);
 const logs = ref<Array<{ time: number; level: string; message: string }>>([]);
 
 const pageTitle = computed(() => {
   const map: Record<string, string> = {
     replace: '替换净化规则',
     highlights: '正文高亮规则',
+    cache: '离线缓存管理中心',
     tts: '听书引擎 & 多角色配音',
     theme: '主题与液态玻璃调校',
     backup: '备份恢复 / WebDAV / 手机互通',
@@ -461,6 +553,70 @@ async function toggleHighlight(h: HighlightRule) {
 
 async function deleteHighlight(id: string) {
   store.highlightRules = await window.legado.deleteHighlightRule(id);
+}
+
+async function importPresetHighlights() {
+  let added = 0;
+  for (const preset of PRESET_HIGHLIGHT_RULES) {
+    if (!store.highlightRules.some((r) => r.id === preset.id)) {
+      store.highlightRules = await window.legado.saveHighlightRule(preset);
+      added++;
+    }
+  }
+  store.toast(added > 0 ? `已导入 ${added} 条阅读 NG/Max 经典高亮规则` : '预设高亮规则均已存在', 'success');
+}
+
+// Cache Manager
+async function loadCacheStats() {
+  cacheStats.value = await window.legado.getAllCacheStats();
+}
+
+async function batchCacheText(bookUrl: string) {
+  store.toast('正在批量缓存后 50 章正文...');
+  const book = store.books.find((b) => b.bookUrl === bookUrl);
+  const start = book?.durChapterIndex || 0;
+  const res = await window.legado.cacheChaptersBatch(bookUrl, start, start + 49);
+  await loadCacheStats();
+  store.toast(`正文缓存完成：成功 ${res.done} 章，失败 ${res.failed} 章`, 'success');
+}
+
+async function batchCacheReviews(bookUrl: string) {
+  store.toast('正在批量抓取接下来 10 章段评快照...');
+  const book = store.books.find((b) => b.bookUrl === bookUrl);
+  const start = book?.durChapterIndex || 0;
+  const res = await window.legado.cacheChapterReviews(bookUrl, start, start + 9);
+  await loadCacheStats();
+  store.toast(`段评缓存完成：处理 ${res.chaptersDone} 章，抓取 ${res.bubblesCached} 个气泡`, 'success');
+}
+
+async function batchCacheTts(bookUrl: string) {
+  store.toast('正在后台预合成当前章及后续 2 章 TTS 音频...');
+  const book = store.books.find((b) => b.bookUrl === bookUrl);
+  const start = book?.durChapterIndex || 0;
+  const res = await window.legado.cacheChapterTtsAudio(bookUrl, start, start + 2);
+  await loadCacheStats();
+  store.toast(`TTS 缓存完成：${res.chaptersDone} 章共 ${res.segmentsCached} 段音频`, 'success');
+}
+
+async function clearCacheForBook(bookUrl: string) {
+  await window.legado.clearBookCache(bookUrl, 'all');
+  await loadCacheStats();
+  store.toast('已清空该书全部缓存');
+}
+
+async function toggleWebServer() {
+  try {
+    if (webStatus.value.running) {
+      webStatus.value = await window.legado.stopWebServer();
+      store.toast('本地 Web 服务已停止');
+    } else {
+      await store.saveSettings({ webServerPort: webPort.value || 1122 });
+      webStatus.value = await window.legado.startWebServer(webPort.value || 1122);
+      store.toast(`Web 服务已在端口 ${webStatus.value.port} 启动`, 'success');
+    }
+  } catch (e) {
+    store.toast(`Web 服务操作失败: ${(e as Error).message}`, 'error');
+  }
 }
 
 // HTTP TTS
@@ -591,8 +747,10 @@ async function clearLogs() {
   logs.value = [];
 }
 
-onMounted(() => {
+onMounted(async () => {
   if (store.subPage === 'logs') loadLogs();
+  if (store.subPage === 'cache') loadCacheStats();
+  if (store.subPage === 'backup') webStatus.value = await window.legado.getWebServerStatus();
 });
 </script>
 

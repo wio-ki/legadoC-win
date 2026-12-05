@@ -35,6 +35,7 @@ export type SubPage =
   | 'highlights'
   | 'tts'
   | 'ai_center'
+  | 'cache'
   | 'theme'
   | 'backup'
   | 'updater'
@@ -51,6 +52,8 @@ export const useAppStore = defineStore('app', () => {
   const activeTab = ref<MainTab>('bookshelf');
   const subPage = ref<SubPage>(null);
   const activeBookUrl = ref<string | null>(null);
+  const miniMode = ref(false);
+  const commandPaletteOpen = ref(false);
   const searchInitialQuery = ref('');
   const aiInitialPrefill = ref('');
   const aiInitialContext = ref<{ bookUrl?: string; bookName?: string; chapterTitle?: string } | null>(null);
@@ -233,12 +236,32 @@ export const useAppStore = defineStore('app', () => {
     });
 
     applyThemeToDom();
+    registerCustomFonts();
     ready.value = true;
+  }
+
+  function registerCustomFonts() {
+    const fonts = settings.value.customFonts || [];
+    for (const f of fonts) {
+      if (!f.name || !f.filePath) continue;
+      const url = `file:///${f.filePath.replace(/\\/g, '/')}`;
+      const face = new FontFace(f.name, `url("${url}")`);
+      face
+        .load()
+        .then((loaded) => document.fonts.add(loaded))
+        .catch(() => undefined);
+    }
+  }
+
+  async function toggleMiniMode(force?: boolean) {
+    const next = force !== undefined ? force : !miniMode.value;
+    miniMode.value = await window.legado.setMiniMode(next);
   }
 
   async function saveSettings(patch: Partial<AppSettings>) {
     settings.value = await window.legado.updateSettings(patch);
     applyThemeToDom();
+    if (patch.customFonts) registerCustomFonts();
   }
 
   async function reloadBooks() {
@@ -295,6 +318,9 @@ export const useAppStore = defineStore('app', () => {
     subPage,
     activeBookUrl,
     activeBook,
+    miniMode,
+    commandPaletteOpen,
+    toggleMiniMode,
     searchInitialQuery,
     aiInitialPrefill,
     aiInitialContext,

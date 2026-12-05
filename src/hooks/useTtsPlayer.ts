@@ -150,6 +150,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
         await speakWithWebSpeech(text, rate, opts.getVolume(), token);
       } else {
         const res = await window.legado.synthesizeTts({
+          bookUrl: opts.getBookUrl(),
           text,
           engine,
           voiceId,

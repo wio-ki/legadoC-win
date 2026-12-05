@@ -87,6 +87,7 @@ export interface LegadoApi {
   setAlwaysOnTop(flag: boolean): Promise<void>;
   setWindowOpacity(opacity: number): Promise<void>;
   setKeepScreenOn(flag: boolean): Promise<void>;
+  setMiniMode(flag: boolean): Promise<boolean>;
   openExternal(url: string): Promise<void>;
   getAppInfo(): Promise<{ version: string; platform: string; userDataDir: string; isPackaged: boolean }>;
   getLogs(): Promise<Array<{ time: number; level: string; message: string }>>;
@@ -131,6 +132,11 @@ export interface LegadoApi {
   getChapterContent(bookUrl: string, chapterIndex: number, forceRefresh?: boolean): Promise<ChapterContentResponse>;
   getCachedChapterIndices(bookUrl: string): Promise<number[]>;
   cacheChaptersBatch(bookUrl: string, startIndex: number, endIndex: number): Promise<{ done: number; failed: number }>;
+  searchInBook(bookUrl: string, query: string, opts?: { isRegex?: boolean }): Promise<Array<{ chapterIndex: number; chapterTitle: string; paragraphIndex: number; snippet: string; matchText: string }>>;
+  exportBookFile(bookUrl: string, destPath: string, format: 'txt' | 'zip'): Promise<{ filePath: string; size: number; planned: number; exported: number; missing: number; report: string }>;
+  importBookArchiveZip(zipPath: string): Promise<Book>;
+  debugBookSource(sourceUrl: string, keyword: string): Promise<{ ok: boolean; steps: Array<{ stage: string; ok: boolean; ms: number; detail: string }> }>;
+  exportBookSourcesJson(destPath: string): Promise<{ count: number; filePath: string }>;
 
   // Book Sources, Search, Explore, Fusion, Login
   getBookSources(): Promise<BookSource[]>;
@@ -177,8 +183,19 @@ export interface LegadoApi {
   getTtsVoiceBindings(bookUrl?: string): Promise<BookTtsVoiceBinding[]>;
   saveTtsVoiceBinding(binding: BookTtsVoiceBinding): Promise<BookTtsVoiceBinding[]>;
   deleteTtsVoiceBinding(id: string): Promise<BookTtsVoiceBinding[]>;
-  synthesizeTts(opts: { text: string; engine: TtsEngineKind; voiceId: string; rate?: number; httpTtsId?: number }): Promise<{ audioBase64: string; mimeType: string; usedEngine: TtsEngineKind }>;
+  synthesizeTts(opts: { bookUrl?: string; text: string; engine: TtsEngineKind; voiceId: string; rate?: number; httpTtsId?: number }): Promise<{ audioBase64: string; mimeType: string; usedEngine: TtsEngineKind; fromCache?: boolean }>;
   resolveVoiceForSegment(bookUrl: string, segment: StoryboardSegment, fallbackEngine: TtsEngineKind, fallbackVoiceId: string): Promise<{ engine: TtsEngineKind; voiceId: string; rate?: number }>;
+
+  // Cache Manager
+  getAllCacheStats(): Promise<Array<{ bookUrl: string; bookName: string; totalChapters: number; cachedChapters: number; ttsAudioFiles: number; ttsSizeBytes: number; reviewSnapshots: number }>>;
+  cacheChapterTtsAudio(bookUrl: string, startIndex: number, endIndex: number): Promise<{ chaptersDone: number; segmentsCached: number; failed: number }>;
+  cacheChapterReviews(bookUrl: string, startIndex: number, endIndex: number): Promise<{ chaptersDone: number; bubblesCached: number; failed: number }>;
+  clearBookCache(bookUrl: string, scope: 'text' | 'tts' | 'reviews' | 'all'): Promise<void>;
+
+  // Local Web Server (Windows -> Phone Sync)
+  getWebServerStatus(): Promise<{ running: boolean; port: number; urls: string[] }>;
+  startWebServer(port?: number): Promise<{ running: boolean; port: number; urls: string[] }>;
+  stopWebServer(): Promise<{ running: boolean; port: number; urls: string[] }>;
 
   // AI Suite
   getAiProviders(): Promise<AiProviderConfig[]>;
@@ -199,6 +216,7 @@ export interface LegadoApi {
   deleteCreationResult(id: string): Promise<CreationResult[]>;
   composeCreationPrompt(cards: CreationCard[]): Promise<string>;
   generateCreationImage(params: { prompt: string; providerId?: string; size?: string; bookUrl?: string; chapterIndex?: number; paragraphIndex?: number }): Promise<CreationResult>;
+  generateCreationVideo(params: { prompt: string; apiKey?: string; model?: string; imageUrl?: string }): Promise<CreationResult>;
 
   // RSS, Homepage, ReadRecord
   getRssSources(): Promise<RssSource[]>;

@@ -140,6 +140,7 @@ import {
   Database,
   DownloadCloud,
   FileText,
+  HardDrive,
   Headphones,
   Highlighter,
   Palette,
@@ -197,6 +198,14 @@ const menuItems: Array<{
     icon: Bot,
     bg: 'rgba(236, 72, 153, 0.14)',
     fg: '#EC4899',
+  },
+  {
+    page: 'cache',
+    title: '离线缓存管理中心',
+    desc: '正文批量缓存、评论快照下载、TTS 音频磁盘缓存与空间清理',
+    icon: HardDrive,
+    bg: 'rgba(20, 184, 166, 0.14)',
+    fg: '#0D9488',
   },
   {
     page: 'theme',
