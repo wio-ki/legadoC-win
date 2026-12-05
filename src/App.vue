@@ -20,8 +20,9 @@
           </div>
         </template>
 
-        <!-- 子页面（阅读器 / 搜索 / 书源 / AI / 设置中心） -->
+        <!-- 子页面（阅读器 / 书籍详情 / 搜索 / 书源 / AI / 设置中心） -->
         <ReaderView v-else-if="store.subPage === 'reader'" />
+        <BookInfoView v-else-if="store.subPage === 'book_info'" />
         <SearchView v-else-if="store.subPage === 'search'" />
         <SourcesView v-else-if="store.subPage === 'sources'" />
         <AiCenterView v-else-if="store.subPage === 'ai_center'" />
@@ -68,13 +69,14 @@ import RssView from '@/views/RssView.vue';
 import ReadRecordView from '@/views/ReadRecordView.vue';
 import MyView from '@/views/MyView.vue';
 import SearchView from '@/views/SearchView.vue';
+import BookInfoView from '@/views/BookInfoView.vue';
 import SourcesView from '@/views/SourcesView.vue';
 import AiCenterView from '@/views/AiCenterView.vue';
 import SettingsHubView from '@/views/SettingsHubView.vue';
 import ReaderView from '@/views/ReaderView.vue';
 
 const store = useAppStore();
-const showNav = computed(() => store.ready && !store.subPage);
+const showNav = computed(() => store.ready && !store.subPage && !store.shelfMultiSelect);
 
 function onGlobalKeyDown(ev: KeyboardEvent) {
   if ((ev.ctrlKey || ev.metaKey) && (ev.key === 'k' || ev.key === 'K')) {

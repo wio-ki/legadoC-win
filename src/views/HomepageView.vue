@@ -57,7 +57,7 @@
             v-for="(book, idx) in (moduleBooks[mod.id] || []).slice(0, mod.limit || 10)"
             :key="book.bookUrl"
             class="rank-item"
-            @click="addAndOpen(book)"
+            @click="store.openBookInfo(book)"
           >
             <span class="rank-num" :class="{ top: idx < 3 }">{{ idx + 1 }}</span>
             <BookCover compact :name="book.name" :author="book.author" :cover-url="book.coverUrl" />
@@ -74,7 +74,7 @@
             v-for="book in (moduleBooks[mod.id] || []).slice(0, mod.limit || 12)"
             :key="book.bookUrl"
             class="mod-card"
-            @click="addAndOpen(book)"
+            @click="store.openBookInfo(book)"
           >
             <BookCover :name="book.name" :author="book.author" :cover-url="book.coverUrl" />
             <div class="mod-name">{{ book.name }}</div>

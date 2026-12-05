@@ -2,6 +2,7 @@
   <div
     class="shelf-page"
     :class="{ 'drag-over': isDragOver }"
+    @click="shelfMenuOpen = false"
     @dragover.prevent="isDragOver = true"
     @dragleave.prevent="isDragOver = false"
     @drop.prevent="onDropFiles"
@@ -29,7 +30,7 @@
         </template>
       </div>
 
-      <!-- 多选聚合动作栏（对齐阅读C 截图1：融合 / 快捷方式 / 加入合集 / 放回主页 / 全选） -->
+      <!-- 多选聚合动作栏（顶栏：融合 / 全选 / 快捷方式 / 完成；底栏 72dp 4键：详情页/加入合集/加入分组/删除书籍） -->
       <div v-if="selectMode" class="sh-actions">
         <button
           class="lc-btn sm"
@@ -41,19 +42,6 @@
           <Layers :size="14" />
           <span>{{ canUnfuse ? '取消融合' : '融合' }}</span>
         </button>
-        <button class="lc-btn sm" :disabled="!selectedUrls.size" @click="openMoveToCollectionDialog">
-          <FolderPlus :size="14" />
-          <span>加入合集</span>
-        </button>
-        <button
-          v-if="currentCollection"
-          class="lc-btn sm"
-          :disabled="!selectedUrls.size"
-          @click="moveSelectedToRoot"
-        >
-          <Home :size="14" />
-          <span>放回主页</span>
-        </button>
         <button class="lc-btn sm" :disabled="!selectedUrls.size" @click="createShortcutsForSelected">
           <CornerUpRight :size="14" />
           <span>快捷方式</span>
@@ -61,44 +49,36 @@
         <button class="lc-btn sm" @click="toggleSelectAll">
           <span>{{ selectedUrls.size === visibleBooks.length && visibleBooks.length ? '取消全选' : '全选' }}</span>
         </button>
-        <button class="lc-btn sm danger" :disabled="!selectedUrls.size" @click="deleteSelectedBooks">
-          <Trash2 :size="14" />
-          <span>删除</span>
-        </button>
         <button class="lc-btn sm primary" @click="exitSelectMode">完成</button>
       </div>
 
-      <div v-else class="sh-actions">
+      <div v-else class="sh-actions" style="position: relative">
         <input
           v-model="filterText"
           class="lc-input shelf-filter"
           placeholder="筛选书架..."
           aria-label="筛选书架"
         />
-        <button class="lc-btn sm" title="导入本地 TXT / EPUB / CBZ 漫画" @click="pickLocalBooks">
-          <Upload :size="14" />
-          <span>导入</span>
+        <button class="lc-icon-btn" title="更新目录" :disabled="refreshing" @click="refreshAllBooks">
+          <RefreshCw :size="17" :class="{ spin: refreshing }" />
         </button>
-        <button class="lc-btn sm" title="新建书架合集" @click="openCreateCollection">
-          <FolderPlus :size="14" />
-          <span>合集</span>
+        <button class="lc-icon-btn" title="更多菜单" @click.stop="shelfMenuOpen = !shelfMenuOpen">
+          <MoreVertical :size="18" />
         </button>
-        <button class="lc-btn sm" :disabled="refreshing" title="更新目录" @click="refreshAllBooks">
-          <RefreshCw :size="14" :class="{ spin: refreshing }" />
-          <span>{{ refreshing ? '更新中' : '更新' }}</span>
-        </button>
-        <button class="lc-btn sm" @click="selectMode = true">
-          <CheckSquare :size="14" />
-          <span>管理</span>
-        </button>
-        <button
-          class="lc-icon-btn"
-          :title="store.settings.bookshelfLayout === 'grid' ? '切换列表视图' : '切换网格视图'"
-          @click="toggleLayout"
-        >
-          <List v-if="store.settings.bookshelfLayout === 'grid'" :size="17" />
-          <LayoutGrid v-else :size="17" />
-        </button>
+
+        <!-- 书架 ⋮ 菜单（1:1 复刻 BookshelfFragment1 11 项菜单） -->
+        <div v-if="shelfMenuOpen" class="shelf-overflow lc-surface" @click.stop>
+          <button class="so-item" @click="shelfMenuOpen = false; refreshAllBooks()">更新目录</button>
+          <button class="so-item" @click="shelfMenuOpen = false; pickLocalBooks()">添加本地</button>
+          <button class="so-item" @click="shelfMenuOpen = false; enterSelectMode()">书架管理</button>
+          <button class="so-item" @click="shelfMenuOpen = false; openCreateCollection()">新建合集</button>
+          <button class="so-item" @click="shelfMenuOpen = false; newGroupDialog = true">分组管理</button>
+          <button class="so-item" @click="shelfMenuOpen = false; toggleLayout()">
+            书架布局（当前：{{ store.settings.bookshelfLayout === 'grid' ? '网格' : '列表' }}）
+          </button>
+          <button class="so-item" @click="shelfMenuOpen = false; store.subPage = 'cache'">缓存 / 导出</button>
+          <button class="so-item" @click="shelfMenuOpen = false; store.subPage = 'logs'">日志</button>
+        </div>
       </div>
     </div>
 
@@ -256,6 +236,70 @@
       </div>
     </div>
 
+    <!-- 多选态底部 72px 四键操作条（1:1 复刻 BookshelfFragment1 docs/1.png / 2.png：详情页 / 加入合集 / 加入分组 / 删除书籍） -->
+    <footer v-if="selectMode" class="select-bottom-bar lc-glass-pill">
+      <button
+        class="sbb-btn"
+        :disabled="selectedBooks.length !== 1"
+        @click="openSelectedBookInfo"
+      >
+        <Info :size="20" />
+        <span>详情页</span>
+      </button>
+      <button
+        v-if="currentCollection"
+        class="sbb-btn"
+        :disabled="!selectedUrls.size"
+        @click="moveSelectedToRoot"
+      >
+        <Home :size="20" />
+        <span>放回主页</span>
+      </button>
+      <button
+        v-else
+        class="sbb-btn"
+        :disabled="!selectedUrls.size"
+        @click="openMoveToCollectionDialog"
+      >
+        <FolderPlus :size="20" />
+        <span>加入合集</span>
+      </button>
+      <button
+        class="sbb-btn"
+        :disabled="!selectedUrls.size"
+        @click="batchGroupDialogOpen = true"
+      >
+        <Folder :size="20" />
+        <span>加入分组</span>
+      </button>
+      <button
+        class="sbb-btn danger"
+        :disabled="!selectedUrls.size"
+        @click="deleteSelectedBooks"
+      >
+        <Trash2 :size="20" />
+        <span>删除书籍</span>
+      </button>
+    </footer>
+
+    <!-- 批量加入分组弹窗 -->
+    <GlassDialog v-model:open="batchGroupDialogOpen" title="加入分组" width="380px">
+      <div class="col-picker-list">
+        <button class="col-pick-row lc-surface" @click="applyBatchGroup(0)">未分组</button>
+        <button
+          v-for="g in store.bookGroups.filter((x) => x.groupId > 0)"
+          :key="g.groupId"
+          class="col-pick-row lc-surface"
+          @click="applyBatchGroup(g.groupId)"
+        >
+          {{ g.groupName }}
+        </button>
+      </div>
+      <template #footer>
+        <button class="lc-btn" @click="batchGroupDialogOpen = false">取消</button>
+      </template>
+    </GlassDialog>
+
     <!-- 拖拽导入提示遮罩 -->
     <div v-if="isDragOver" class="drop-overlay">
       <div class="drop-box lc-glass-pill">
@@ -392,19 +436,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import {
   ArrowLeft,
   BookOpen,
   Check,
-  CheckSquare,
   CornerUpRight,
   Folder,
   FolderPlus,
   Home,
+  Info,
   Layers,
-  LayoutGrid,
-  List,
+  MoreVertical,
   Plus,
   RefreshCw,
   Trash2,
@@ -422,6 +465,8 @@ const activeGroupId = ref<number>(BuiltinGroupIds.IdAll);
 const currentCollectionId = ref<string | null>(null);
 const filterText = ref('');
 const selectMode = ref(false);
+const shelfMenuOpen = ref(false);
+const batchGroupDialogOpen = ref(false);
 const selectedUrls = ref<Set<string>>(new Set());
 const refreshing = ref(false);
 const isDragOver = ref(false);
@@ -568,10 +613,37 @@ function toggleSelectAll() {
   }
 }
 
+function enterSelectMode() {
+  selectMode.value = true;
+  store.shelfMultiSelect = true;
+}
+
 function exitSelectMode() {
   selectMode.value = false;
+  store.shelfMultiSelect = false;
   selectedUrls.value = new Set();
 }
+
+function openSelectedBookInfo() {
+  if (selectedBooks.value.length !== 1) return;
+  const target = selectedBooks.value[0];
+  exitSelectMode();
+  store.openBookInfo(target);
+}
+
+async function applyBatchGroup(groupId: number) {
+  for (const b of selectedBooks.value) {
+    await window.legado.saveBook({ ...b, group: groupId });
+  }
+  await store.reloadBooks();
+  batchGroupDialogOpen.value = false;
+  store.toast(`已将 ${selectedBooks.value.length} 本书移入分组`, 'success');
+  exitSelectMode();
+}
+
+onBeforeUnmount(() => {
+  store.shelfMultiSelect = false;
+});
 
 function toggleLayout() {
   store.saveSettings({
@@ -848,8 +920,7 @@ async function createCustomGroup() {
 }
 
 function openBookDetail(book: Book) {
-  detailBook.value = book;
-  detailDialogOpen.value = true;
+  store.openBookInfo(book);
 }
 
 async function updateBookGroup(book: Book, groupId: number) {
@@ -1203,6 +1274,79 @@ async function cacheNext50(book: Book) {
   line-height: 1.65;
   color: var(--lc-text-secondary);
   white-space: pre-wrap;
+}
+
+.shelf-overflow {
+  position: absolute;
+  right: 0;
+  top: 42px;
+  min-width: 196px;
+  padding: 6px;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.so-item {
+  border: none;
+  background: transparent;
+  color: var(--lc-text);
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.so-item:hover {
+  background: var(--lc-accent-soft);
+  color: var(--lc-accent);
+}
+
+.select-bottom-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 60;
+  height: 70px;
+  min-width: min(520px, 92vw);
+  padding: 0 18px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+
+.sbb-btn {
+  border: none;
+  background: transparent;
+  color: var(--lc-text);
+  height: 54px;
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sbb-btn:hover:not(:disabled) {
+  background: var(--lc-accent-soft);
+  color: var(--lc-accent);
+}
+
+.sbb-btn.danger:hover:not(:disabled) {
+  color: var(--lc-danger);
+}
+
+.sbb-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
 }
 
 .spin {

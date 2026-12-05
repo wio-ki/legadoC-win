@@ -1,103 +1,59 @@
 <template>
   <div
     class="reader-root"
-    :class="{ 'is-dark-paper': readerTheme.isDark, 'bubble-invert': store.settings.reviewBubbleInvert }"
-    :style="{
-      background: readerTheme.bg,
-      color: readerTheme.text,
-      '--rd-sub': readerTheme.subText,
-      '--rd-accent': readerTheme.accent,
-    }"
+    :class="{ 'is-dark-paper': isDarkReader, 'bubble-invert': store.settings.reviewBubbleInvert }"
+    :style="rootStyle"
   >
-    <!-- 顶部沉浸控制条 -->
-    <header class="rd-topbar lc-surface" :class="{ hidden: !chromeVisible && !anyDrawerOpen }">
-      <div class="tb-l">
-        <button class="lc-icon-btn" title="返回书架 (Esc)" @click="exitReader">
-          <ArrowLeft :size="18" />
-        </button>
-        <div class="rd-book-meta">
-          <div class="rd-book-name">{{ book?.name }}</div>
-          <div class="rd-ch-name">
-            {{ currentChapter?.title || '加载中...' }}
-            <span v-if="chapters.length"> ({{ chapterIndex + 1 }}/{{ chapters.length }})</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="tb-r">
-        <button class="lc-btn sm" title="目录 (T)" @click="openDrawer('toc')">
-          <List :size="14" />
-          <span>目录</span>
-        </button>
-        <button class="lc-btn sm" title="全书搜索 (Ctrl+F)" @click="openDrawer('find')">
-          <Search :size="14" />
-          <span>搜正文</span>
-        </button>
-        <button class="lc-btn sm" title="书签 (B)" @click="openDrawer('bookmark')">
-          <BookmarkIcon :size="14" />
-          <span>书签</span>
-        </button>
-        <button
-          class="lc-btn sm"
-          :class="{ primary: tts.playing.value }"
-          title="听书朗读"
-          @click="toggleTts"
-        >
-          <Headphones :size="14" />
-          <span>{{ tts.playing.value ? '停听' : '听书' }}</span>
-        </button>
-        <button
-          class="lc-btn sm"
-          :class="{ primary: autoRead.active.value }"
-          title="番茄风自动阅读 (R)"
-          @click="autoRead.toggle()"
-        >
-          <Play :size="14" />
-          <span>{{ autoRead.active.value ? '停自动' : '自动读' }}</span>
-        </button>
-        <button class="lc-btn sm" title="AI 章节净化" :disabled="purifying" @click="runAiPurify">
-          <Sparkles :size="14" />
-          <span>{{ purifying ? '净化中' : 'AI净化' }}</span>
-        </button>
-        <button
-          class="lc-btn sm"
-          :class="{ primary: activeDrawer === 'ai' }"
-          title="悬浮 AI 伴读面板"
-          @click="openFloatingAi('')"
-        >
-          <Bot :size="14" />
-          <span>伴读AI</span>
-        </button>
-        <button v-if="book?.origin !== 'loc_book'" class="lc-btn sm" title="换源" @click="openChangeSource">
-          <RefreshCw :size="14" />
-          <span>换源</span>
-        </button>
-        <button class="lc-btn sm" title="插入多媒体配图" @click="insertIllustration">
-          <ImagePlus :size="14" />
-          <span>插图</span>
-        </button>
-        <button class="lc-btn sm" title="排版与翻页模式" @click="openDrawer('settings')">
-          <SlidersHorizontal :size="14" />
-          <span>排版</span>
-        </button>
-      </div>
-    </header>
-
-    <!-- 覆盖翻页自动阅读进度线 -->
+    <!-- 阅读自定义背景图 -->
     <div
-      v-if="autoRead.active.value && store.settings.autoReadMode === 'cover'"
-      class="cover-scan-line"
+      v-if="readerBgImageUrl"
+      class="rd-bg-img"
+      :style="{
+        backgroundImage: `url('${readerBgImageUrl}')`,
+        opacity: (store.settings.readerBgAlpha ?? 100) / 100,
+      }"
+    />
+
+    <!-- 亮度遮罩（跟随自动亮度开关与 0..255 亮度条） -->
+    <div
+      v-if="!store.settings.readerBrightnessAuto && store.settings.readerBrightness < 255"
+      class="rd-brightness-veil"
+      :style="{ opacity: ((255 - store.settings.readerBrightness) / 255) * 0.72 }"
+    />
+
+    <!-- 自动阅读连续滚动模式 1px 强调色进度线（1:1 复刻 AutoPager） -->
+    <div
+      v-if="autoRead.active.value && store.settings.autoReadMode !== 'timed' && store.settings.pageMode !== 'scroll'"
+      class="auto-scan-line"
       :style="{ top: `${autoRead.coverProgress.value}%` }"
     />
 
-    <!-- 有声书原生播放器条 -->
+    <!-- 顶部页眉（章节标题 + 实时时间，对齐 docs/5.png） -->
+    <header v-if="store.settings.showHeaderFooter" class="rd-page-header">
+      <span class="ph-left">{{ currentChapter?.title || book?.name }}</span>
+      <span class="ph-right">{{ clockText }}</span>
+    </header>
+
+    <!-- 右上角整页书签带（点击一键添加/取消本页书签，对齐 MoreConfigDialog 尖角/凹口样式） -->
+    <button
+      class="page-bookmark-ribbon"
+      :class="[
+        store.settings.pageBookmarkStyle === 'pointed' ? 'style-pointed' : 'style-notched',
+        { marked: hasPageBookmark },
+      ]"
+      :title="hasPageBookmark ? '取消本章整页书签' : '添加整页书签'"
+      @click.stop="togglePageBookmark"
+    />
+
+    <!-- 有声书原生音频条（当书源直接返回音频流时） -->
     <div v-if="chapterAudioUrl" class="audio-bar lc-glass-pill">
       <Headphones :size="16" />
-      <span>有声书源音频</span>
+      <span>书源有声音频</span>
       <audio :src="chapterAudioUrl" controls autoplay class="audio-el" />
+      <button class="lc-btn sm" @click="activeSheet = 'immersive'">沉浸页</button>
     </div>
 
-    <!-- 主正文视口（支持：上下无缝连读 / 单页翻页 / Windows 宽屏双栏翻页） -->
+    <!-- 主正文视口（支持：上下滚动 / 单页翻页 / 宽屏双栏翻页） -->
     <main
       ref="scrollRef"
       class="rd-viewport"
@@ -109,17 +65,18 @@
       @click="onCanvasClick"
       @mouseup="onTextSelection"
     >
-      <article
-        ref="articleRef"
-        class="rd-article"
-        :style="articleStyle"
-      >
-        <h1 class="rd-title">{{ currentChapter?.title || book?.name }}</h1>
+      <article ref="articleRef" class="rd-article" :style="articleStyle">
+        <h1 class="rd-title">{{ displayTitle }}</h1>
 
         <div v-if="loadingChapter" class="rd-loading">正在加载章节正文...</div>
         <div v-else-if="loadError" class="rd-error">
           <div>{{ loadError }}</div>
-          <button class="lc-btn primary" @click="loadChapter(chapterIndex, true)">重新加载</button>
+          <div class="rd-error-actions">
+            <button class="lc-btn primary" @click.stop="loadChapter(chapterIndex, true)">重新加载</button>
+            <button v-if="book?.origin !== 'loc_book'" class="lc-btn" @click.stop="openChangeSource">
+              换源
+            </button>
+          </div>
         </div>
 
         <template v-else>
@@ -142,10 +99,11 @@
                 class="rd-content-img"
                 loading="lazy"
                 alt=""
+                @click.stop="openLightbox(src)"
               />
             </div>
 
-            <p v-if="p.text" class="rd-para" :class="{ indent: store.settings.paragraphIndent }">
+            <p v-if="p.text" class="rd-para" :style="paraStyle">
               <span v-html="renderHighlightedText(p.text)" />
               <button
                 v-if="store.settings.showReviewBubbles"
@@ -165,7 +123,14 @@
               class="rd-ill-card"
               :class="`layout-${ill.layoutType}`"
             >
-              <img v-for="(img, idx) in ill.images" :key="idx" :src="img" class="rd-ill-img" alt="" />
+              <img
+                v-for="(img, idx) in ill.images"
+                :key="idx"
+                :src="img"
+                class="rd-ill-img"
+                alt=""
+                @click.stop="openLightbox(img)"
+              />
               <div class="rd-ill-foot">
                 <span>{{ ill.note || '多媒体配图' }}</span>
                 <button class="lc-btn sm ghost danger" @click.stop="removeIllustration(ill.id)">移除</button>
@@ -179,21 +144,20 @@
             class="rd-ill-card"
             :class="`layout-${ill.layoutType}`"
           >
-            <img v-for="(img, idx) in ill.images" :key="idx" :src="img" class="rd-ill-img" alt="" />
+            <img
+              v-for="(img, idx) in ill.images"
+              :key="idx"
+              :src="img"
+              class="rd-ill-img"
+              alt=""
+              @click.stop="openLightbox(img)"
+            />
           </div>
 
-          <!-- 滚屏模式章节切换栏 -->
+          <!-- 滚动模式章末翻章栏 -->
           <footer v-if="store.settings.pageMode === 'scroll'" class="rd-chapter-nav">
             <button class="lc-btn" :disabled="chapterIndex <= 0" @click.stop="goPrevChapter">
               ← 上一章
-            </button>
-            <button class="lc-btn" @click.stop="addQuickBookmark">
-              <BookmarkIcon :size="14" />
-              <span>添加书签</span>
-            </button>
-            <button class="lc-btn" @click.stop="syncProgressCloud">
-              <Cloud :size="14" />
-              <span>同步进度</span>
             </button>
             <button
               class="lc-btn primary"
@@ -207,15 +171,16 @@
       </article>
     </main>
 
-    <!-- 翻页/双栏模式底部页码栏 -->
-    <div v-if="store.settings.pageMode !== 'scroll'" class="paged-footer">
-      <button class="lc-btn sm ghost" @click.stop="turnPage(-1)">← 上一页</button>
-      <span class="pf-info">
-        {{ currentChapter?.title }} · 第 {{ currentPage + 1 }} / {{ totalPages }} 页
-        ({{ store.settings.pageMode === 'double' ? '双栏模式' : '单页模式' }})
+    <!-- 底部页脚（书名 + 页码/总页数 + 阅读进度%，对齐 docs/5.png & docs/8.png） -->
+    <footer v-if="store.settings.showHeaderFooter" class="rd-page-footer">
+      <span class="pf-left">{{ book?.name }}</span>
+      <span class="pf-right">
+        <template v-if="store.settings.pageMode !== 'scroll'">
+          {{ currentPage + 1 }}/{{ totalPages }} ·
+        </template>
+        {{ chapterProgressPercent }}%
       </span>
-      <button class="lc-btn sm ghost" @click.stop="turnPage(1)">下一页 →</button>
-    </div>
+    </footer>
 
     <!-- 划词浮动菜单（TextActionMenu：复制 / 查词 / 书签 / 段评 / 问AI / 创作卡） -->
     <div
@@ -232,385 +197,354 @@
       <button class="sm-btn" @click="sendToCreationCard">创作卡</button>
     </div>
 
-    <!-- 自动阅读悬浮控制胶囊 -->
-    <div v-if="autoRead.active.value" class="float-bar lc-glass-pill">
-      <span>自动阅读 ({{ store.settings.autoReadMode === 'cover' ? '覆盖' : '滚动' }})</span>
-      <button class="lc-btn sm" @click="adjustAutoSpeed(-5)">-</button>
-      <strong>{{ store.settings.autoReadSpeed }}</strong>
-      <button class="lc-btn sm" @click="adjustAutoSpeed(5)">+</button>
-      <button class="lc-btn sm" @click="autoRead.togglePause()">
-        {{ autoRead.paused.value ? '继续' : '暂停' }}
-      </button>
-      <button class="lc-btn sm danger" @click="autoRead.stop()">退出</button>
-    </div>
-
-    <!-- 听书 TTS 悬浮控制胶囊（含 AI 角色配音表入口） -->
-    <div v-if="tts.playing.value" class="float-bar lc-glass-pill" style="bottom: 66px">
-      <Headphones :size="15" />
-      <span>
-        听书中
-        <strong v-if="tts.currentSpeaker.value">· {{ tts.currentSpeaker.value }}</strong>
-      </span>
-      <button class="lc-btn sm" @click="tts.jumpParagraph(-1)">上段</button>
-      <button class="lc-btn sm primary" @click="tts.togglePause()">
-        {{ tts.paused.value ? '继续' : '暂停' }}
-      </button>
-      <button class="lc-btn sm" @click="tts.jumpParagraph(1)">下段</button>
-      <button class="lc-btn sm" @click="openRoleCastDialog">AI 角色</button>
-      <select
-        class="lc-select"
-        style="width: 92px; padding: 3px 6px"
-        @change="tts.setSleepTimer(Number(($event.target as HTMLSelectElement).value))"
-      >
-        <option value="0">定时关闭</option>
-        <option value="15">15 分钟</option>
-        <option value="30">30 分钟</option>
-        <option value="60">60 分钟</option>
-      </select>
-      <button class="lc-btn sm danger" @click="tts.stop()">停止</button>
-    </div>
-
-    <!-- 右侧抽屉：目录 / 搜正文 / 书签 / 段评章评 / 悬浮 AI 伴读 / 排版设置 -->
-    <aside v-if="activeDrawer" class="rd-drawer lc-surface" :class="{ wide: activeDrawer === 'ai' }">
-      <div class="drawer-head">
-        <h3>{{ drawerTitle }}</h3>
-        <div class="dh-ops">
-          <button
-            v-if="activeDrawer === 'ai'"
-            class="lc-btn sm ghost"
-            @click="openAiFullScreen"
-          >
-            全屏 AI
-          </button>
-          <button class="lc-icon-btn" @click="activeDrawer = null">
-            <X :size="16" />
-          </button>
-        </div>
+    <!-- 后台听书迷你悬浮圆封胶囊（1:1 复刻 docs/12.png 左上角圆封+暂停+关闭） -->
+    <div
+      v-if="tts.playing.value && activeSheet !== 'aloud' && activeSheet !== 'immersive'"
+      class="tts-mini-pill lc-glass-pill"
+      @click.stop="activeSheet = 'aloud'"
+    >
+      <div class="tm-cover" :class="{ spinning: !tts.paused.value }">
+        <img v-if="book?.customCoverUrl || book?.coverUrl" :src="book?.customCoverUrl || book?.coverUrl" alt="" />
+        <Headphones v-else :size="16" />
       </div>
+      <button class="tm-btn" title="播放/暂停" @click.stop="tts.togglePause()">
+        <Play v-if="tts.paused.value" :size="15" />
+        <Pause v-else :size="15" />
+      </button>
+      <button class="tm-btn" title="关闭听书" @click.stop="tts.stop()">
+        <X :size="15" />
+      </button>
+    </div>
 
-      <!-- 目录 -->
-      <div v-if="activeDrawer === 'toc'" class="drawer-body lc-scroll">
-        <div class="toc-tools">
-          <input v-model="tocQuery" class="lc-input" placeholder="筛选章节..." />
-          <button class="lc-btn sm" @click="refreshToc">刷新目录</button>
-        </div>
-        <button
-          v-for="ch in filteredChapters"
-          :key="ch.index"
-          class="toc-item"
-          :class="{ active: ch.index === chapterIndex }"
-          @click="loadChapter(ch.index); activeDrawer = null"
-        >
-          <span>{{ ch.title }}</span>
+    <!-- 1. 主菜单覆盖层（view_read_menu.xml 1:1） -->
+    <ReadMenuOverlay
+      v-if="activeSheet === 'menu'"
+      :book="book"
+      :chapter-title="currentChapter?.title || ''"
+      :chapter-index="chapterIndex"
+      :total-chapters="chapters.length"
+      :current-page="currentPage"
+      :total-pages="totalPages"
+      :auto-read-active="autoRead.active.value"
+      :tts-playing="tts.playing.value"
+      :is-dark-reader="isDarkReader"
+      @close="activeSheet = null"
+      @exit="exitReader"
+      @open-book-info="openCurrentBookInfo"
+      @change-source="openChangeSource"
+      @refresh-chapter="loadChapter(chapterIndex, true)"
+      @cache-chapters="cacheNextChapters"
+      @source-action="handleSourceAction"
+      @more-action="handleMoreAction"
+      @prev-chapter="goPrevChapter"
+      @next-chapter="goNextChapter"
+      @jump-chapter="(idx) => loadChapter(idx)"
+      @jump-page="(p) => (currentPage = p)"
+      @open-search="activeSheet = 'find'"
+      @toggle-auto-read="onToggleAutoRead"
+      @open-replace="openReplaceRules"
+      @toggle-night="toggleNightReader"
+      @open-toc="openTocSheet('toc')"
+      @open-aloud="onOpenReadAloud"
+      @open-style="activeSheet = 'style'"
+      @open-more-config="activeSheet = 'more'"
+    />
+
+    <!-- 2. 自动阅读底部面板（dialog_auto_read.xml 1:1） -->
+    <AutoReadSheet
+      v-if="activeSheet === 'auto'"
+      @close="activeSheet = null"
+      @open-toc="openTocSheet('toc')"
+      @open-main-menu="activeSheet = 'menu'"
+      @stop="stopAutoRead"
+      @open-anim-setting="activeSheet = 'style'"
+    />
+
+    <!-- 3. 朗读底部面板（dialog_read_aloud.xml 1:1） -->
+    <ReadAloudSheet
+      v-if="activeSheet === 'aloud'"
+      :playing="tts.playing.value"
+      :paused="tts.paused.value"
+      :loading="tts.loading.value"
+      :current-paragraph="tts.currentIndex.value"
+      :total-paragraphs="paragraphs.length"
+      :remaining-timer-sec="tts.remainingTimerSec.value"
+      @close="activeSheet = null"
+      @prev-chapter="goPrevChapter"
+      @next-chapter="goNextChapter"
+      @prev-sentence="tts.jumpParagraph(-1)"
+      @next-sentence="tts.jumpParagraph(1)"
+      @toggle-play="onToggleTtsPlay"
+      @stop="stopTts"
+      @seek-paragraph="(idx) => tts.jumpTo(idx)"
+      @set-timer="(m) => tts.setSleepTimer(m)"
+      @open-immersive="activeSheet = 'immersive'"
+      @choose-engine="enginePickerOpen = true"
+      @open-ai-role="openRoleCastDialog"
+      @cache-tts="cacheCurrentTts"
+      @to-backstage="activeSheet = null"
+      @open-tts-setting="openTtsSettings"
+    />
+
+    <!-- 4. 沉浸听书页（docs/14.png 1:1） -->
+    <ImmersiveAudioView
+      v-if="activeSheet === 'immersive'"
+      :book="book"
+      :chapter-title="currentChapter?.title || ''"
+      :paragraphs="paragraphs"
+      :playing="tts.playing.value"
+      :paused="tts.paused.value"
+      :current-paragraph="tts.currentIndex.value"
+      :current-speaker="tts.currentSpeaker.value"
+      :remaining-timer-sec="tts.remainingTimerSec.value"
+      @close="activeSheet = null"
+      @open-aloud-sheet="activeSheet = 'aloud'"
+      @seek-paragraph="(idx) => tts.jumpTo(idx)"
+      @open-review="(p) => openReviewForParagraph(p)"
+      @toggle-play="onToggleTtsPlay"
+      @prev-sentence="tts.jumpParagraph(-1)"
+      @next-sentence="tts.jumpParagraph(1)"
+      @cycle-timer="cycleTimerPreset"
+      @cycle-rate="cycleTtsRate"
+      @cache-tts="cacheCurrentTts"
+      @open-toc="openTocSheet('toc')"
+    />
+
+    <!-- 5. 阅读界面设置（ReadStyleDialog 三 Tab 1:1） -->
+    <ReadStyleSheet v-if="activeSheet === 'style'" @close="activeSheet = null" />
+
+    <!-- 6. 更多设置（MoreConfigDialog 1:1） -->
+    <MoreConfigSheet v-if="activeSheet === 'more'" @close="activeSheet = null" />
+
+    <!-- 7. 目录 / 书签侧栏（TocActivity 1:1） -->
+    <TocBookmarkSheet
+      v-if="activeSheet === 'toc'"
+      :chapters="chapters"
+      :bookmarks="bookmarks"
+      :current-chapter-index="chapterIndex"
+      :cached-indices="cachedChapterIndices"
+      :initial-tab="tocInitialTab"
+      @close="activeSheet = null"
+      @select-chapter="(idx) => { activeSheet = null; loadChapter(idx); }"
+      @add-bookmark="addQuickBookmark"
+      @delete-bookmark="deleteBookmarkItem"
+    />
+
+    <!-- 8. 全文搜索 / 段评 / 伴读 AI 玻璃抽屉 -->
+    <aside
+      v-if="activeSheet === 'find' || activeSheet === 'review' || activeSheet === 'ai'"
+      class="rd-drawer lc-surface"
+      @click.stop
+    >
+      <div class="dr-head">
+        <h3>{{ sideDrawerTitle }}</h3>
+        <button class="lc-icon-btn" @click="activeSheet = null">
+          <X :size="17" />
         </button>
       </div>
 
-      <!-- 书内全文搜索 (Ctrl+F) -->
-      <div v-else-if="activeDrawer === 'find'" class="drawer-body lc-scroll">
-        <div class="toc-tools">
+      <!-- 全文搜索 -->
+      <div v-if="activeSheet === 'find'" class="dr-body lc-scroll">
+        <div class="find-bar">
           <input
             v-model="findQuery"
             class="lc-input"
-            placeholder="在全书已缓存章节中搜索..."
-            autofocus
+            placeholder="输入关键词或正则表达式..."
             @keydown.enter="runBookSearch"
           />
-          <button class="lc-btn sm primary" @click="runBookSearch">搜索</button>
+          <button class="lc-btn primary sm" @click="runBookSearch">搜索</button>
         </div>
-        <label class="st-check" style="margin-bottom: 10px">
+        <label class="find-opt">
           <input v-model="findRegex" type="checkbox" />
-          <span>使用正则表达式匹配</span>
+          <span>正则搜索（搜索已缓存与当前章节）</span>
         </label>
-        <div v-if="findMatches.length === 0 && findSearched" class="lc-empty" style="padding: 20px">
-          未在已缓存章节中找到匹配项（可先在缓存管理中批量缓存全书）
-        </div>
-        <div v-for="(m, idx) in findMatches" :key="idx" class="bm-item lc-surface" @click="jumpToSearchMatch(m)">
-          <div class="bm-ch">{{ m.chapterTitle }}</div>
-          <div class="bm-text">{{ m.snippet }}</div>
+        <div v-if="findSearched" class="find-stat">共匹配 {{ findMatches.length }} 处</div>
+        <div class="find-list">
+          <button
+            v-for="(m, idx) in findMatches"
+            :key="idx"
+            class="find-item"
+            @click="jumpToSearchMatch(m)"
+          >
+            <div class="fi-ch">{{ m.chapterTitle }}</div>
+            <div class="fi-snip">{{ m.snippet }}</div>
+          </button>
         </div>
       </div>
 
-      <!-- 书签 -->
-      <div v-else-if="activeDrawer === 'bookmark'" class="drawer-body lc-scroll">
-        <button class="lc-btn primary" style="width: 100%; margin-bottom: 10px" @click="addQuickBookmark">
-          + 添加当前位置书签
-        </button>
-        <div v-for="bm in bookmarks" :key="bm.time" class="bm-item lc-surface" @click="loadChapter(bm.chapterIndex); activeDrawer = null">
-          <div class="bm-ch">{{ bm.chapterName }}</div>
-          <div class="bm-text">{{ bm.bookText }}</div>
-          <div class="bm-foot">
-            <span>{{ new Date(bm.time).toLocaleString() }}</span>
-            <button class="lc-btn sm ghost danger" @click.stop="removeBookmark(bm.time)">删除</button>
-          </div>
-        </div>
-        <div v-if="bookmarks.length === 0" class="lc-empty" style="padding: 20px">暂无书签</div>
-      </div>
-
-      <!-- 段评 / 章评（含楼中楼默认收起） -->
-      <div v-else-if="activeDrawer === 'review'" class="drawer-body lc-scroll">
-        <div class="chip-row" style="margin-bottom: 10px">
+      <!-- 段评 / 章评 -->
+      <div v-else-if="activeSheet === 'review'" class="dr-body lc-scroll">
+        <div class="rev-tabs">
           <button class="lc-chip" :class="{ active: reviewTab === 'para' }" @click="reviewTab = 'para'">
             段评
           </button>
           <button class="lc-chip" :class="{ active: reviewTab === 'chapter' }" @click="reviewTab = 'chapter'">
-            本章全部评论
+            章评 / 本地评论
           </button>
         </div>
 
-        <div v-if="reviewTab === 'para' && activeReviewPara" class="rev-quote">
-          「{{ activeReviewPara.text.slice(0, 80) }}」
+        <div v-if="activeReviewPara && reviewTab === 'para'" class="rev-quote">
+          “{{ activeReviewPara.text.slice(0, 120) }}{{ activeReviewPara.text.length > 120 ? '…' : '' }}”
         </div>
+
         <div class="rev-compose">
           <textarea
             v-model="newCommentText"
             class="lc-textarea"
-            style="min-height: 60px"
-            :placeholder="reviewTab === 'para' ? '写下段评（支持 0 评段落主动发评）...' : '写下本章章评...'"
+            rows="2"
+            :placeholder="reviewTab === 'para' ? '写下你的段评想法...' : '写下本章书评...'"
           />
-          <button class="lc-btn sm primary" @click="submitParagraphComment">
-            {{ reviewTab === 'para' ? '发表段评' : '发表章评' }}
-          </button>
+          <button class="lc-btn primary sm" @click="submitParagraphComment">发表</button>
         </div>
-        <div v-if="loadingReview" class="lc-empty" style="padding: 20px">正在获取评论快照...</div>
+
+        <div v-if="loadingReview" class="lc-empty">正在拉取书源段评...</div>
+        <div v-else-if="!displayedReviewItems.length" class="lc-empty">暂无评论，欢迎抢沙发</div>
         <div v-else class="rev-list">
-          <div v-for="item in displayedReviewItems" :key="item.id" class="rev-item lc-surface">
-            <div class="rev-meta">
-              <strong>{{ item.author }}</strong>
-              <span v-if="item.isGodComment" class="lc-badge">神评</span>
-              <span class="rev-time">{{ item.time }}</span>
+          <div v-for="c in displayedReviewItems" :key="c.id" class="rev-item">
+            <div class="rev-top">
+              <strong>{{ c.author }}</strong>
+              <span v-if="c.isGodComment" class="lc-badge">神评</span>
+              <span class="rev-time">{{ c.time }}</span>
             </div>
-            <div class="rev-content">{{ item.content }}</div>
-            <details v-if="item.replies?.length" class="rev-replies-fold">
-              <summary>展开 {{ item.replies.length }} 条楼中楼回复</summary>
-              <div class="rev-replies">
-                <div v-for="rep in item.replies" :key="rep.id" class="rev-reply">
-                  <strong>{{ rep.author }}：</strong>{{ rep.content }}
-                </div>
+            <div class="rev-content">{{ c.content }}</div>
+            <div v-if="c.replies?.length" class="rev-replies">
+              <div v-for="r in c.replies" :key="r.id" class="rev-reply">
+                <strong>{{ r.author }}：</strong>{{ r.content }}
               </div>
-            </details>
-          </div>
-          <div v-if="displayedReviewItems.length === 0" class="lc-empty" style="padding: 18px">
-            暂无评论，来做第一个评论者吧
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- 悬浮 AI 伴读面板（与全屏 AI 中心共用会话，支持实时思考横条） -->
-      <div v-else-if="activeDrawer === 'ai'" class="drawer-body ai-float-body">
-        <div ref="floatAiScroll" class="ai-float-msgs lc-scroll">
-          <div v-if="!floatingAiSession || floatingAiSession.messages.length === 0" class="lc-empty" style="padding: 24px">
-            <Bot :size="32" />
-            <span>边读边问 AI：划词选段将自动预填至下方输入框</span>
+      <!-- 悬浮伴读 AI -->
+      <div v-else-if="activeSheet === 'ai'" class="dr-body ai-drawer">
+        <div class="ai-head-tools">
+          <button class="lc-btn sm" @click="openAiFullScreen">进入全屏 AI 中心</button>
+        </div>
+        <div ref="floatAiScroll" class="ai-msgs lc-scroll">
+          <div v-if="!floatingAiSession?.messages.length" class="lc-empty">
+            向伴读 AI 提问剧情、人物关系或选中段落分析
           </div>
           <div
             v-for="m in floatingAiSession?.messages || []"
             :key="m.id"
-            class="fai-msg"
+            class="ai-msg"
             :class="m.role"
           >
-            <details v-if="m.reasoning" class="fai-think">
+            <details v-if="m.reasoning" class="ai-reason">
               <summary>思考过程</summary>
               <pre>{{ m.reasoning }}</pre>
             </details>
-            <div class="fai-text">{{ m.content || (floatingAiStreaming ? '思考中...' : '') }}</div>
+            <div class="ai-text">{{ m.content }}</div>
           </div>
         </div>
-        <div class="fai-input-row">
+        <div class="ai-input-row">
           <textarea
             v-model="floatingAiInput"
             class="lc-textarea"
-            style="min-height: 54px"
-            placeholder="提问当前章节剧情或人物（Ctrl+Enter 发送）..."
-            @keydown.ctrl.enter.prevent="sendFloatingAi"
+            rows="2"
+            placeholder="提问本书剧情..."
+            @keydown.ctrl.enter="sendFloatingAi"
           />
-          <button
-            class="lc-btn sm primary"
-            :disabled="floatingAiStreaming || !floatingAiInput.trim()"
-            @click="sendFloatingAi"
-          >
-            {{ floatingAiStreaming ? '回复中' : '发送' }}
+          <button class="lc-btn primary" :disabled="floatingAiStreaming" @click="sendFloatingAi">
+            {{ floatingAiStreaming ? '思考中' : '发送' }}
           </button>
         </div>
       </div>
-
-      <!-- 排版与翻页设置 -->
-      <div v-else-if="activeDrawer === 'settings'" class="drawer-body lc-scroll settings-stack">
-        <div>
-          <div class="st-label">翻页与桌面阅读模式</div>
-          <div class="chip-row">
-            <button
-              class="lc-chip"
-              :class="{ active: store.settings.pageMode === 'scroll' }"
-              @click="setPageMode('scroll')"
-            >
-              无缝连读
-            </button>
-            <button
-              class="lc-chip"
-              :class="{ active: store.settings.pageMode === 'paged' }"
-              @click="setPageMode('paged')"
-            >
-              单页翻页
-            </button>
-            <button
-              class="lc-chip"
-              :class="{ active: store.settings.pageMode === 'double' }"
-              @click="setPageMode('double')"
-            >
-              宽屏双栏
-            </button>
-          </div>
-        </div>
-
-        <div>
-          <div class="st-label">纸张配色（8 套阅读C 护眼主题）</div>
-          <div class="theme-swatches">
-            <button
-              v-for="t in READER_THEMES"
-              :key="t.id"
-              class="swatch"
-              :class="{ active: store.settings.readerThemeId === t.id }"
-              :style="{ background: t.bg, color: t.text }"
-              @click="store.saveSettings({ readerThemeId: t.id })"
-            >
-              {{ t.name }}
-            </button>
-          </div>
-        </div>
-
-        <label class="st-row">
-          <span>阅读字体（支持导入本地 TTF/OTF）</span>
-          <div class="toc-tools" style="margin-bottom: 0">
-            <select
-              :value="store.settings.fontFamily"
-              class="lc-select"
-              @change="store.saveSettings({ fontFamily: ($event.target as HTMLSelectElement).value })"
-            >
-              <option v-for="f in WINDOWS_FONT_PRESETS" :key="f.value" :value="f.value">
-                {{ f.label }}
-              </option>
-              <option
-                v-for="cf in store.settings.customFonts || []"
-                :key="cf.filePath"
-                :value="`&quot;${cf.name}&quot;, serif`"
-              >
-                [本地] {{ cf.name }}
-              </option>
-            </select>
-            <button class="lc-btn sm" @click="importLocalFont">导入字体</button>
-          </div>
-        </label>
-
-        <label class="st-row">
-          <span>字号 ({{ store.settings.fontSize }}px)</span>
-          <input
-            type="range"
-            min="13"
-            max="34"
-            :value="store.settings.fontSize"
-            @input="store.saveSettings({ fontSize: Number(($event.target as HTMLInputElement).value) }); recalcPagination()"
-          />
-        </label>
-        <label class="st-row">
-          <span>行距 ({{ store.settings.lineHeight }})</span>
-          <input
-            type="range"
-            min="1.3"
-            max="2.6"
-            step="0.05"
-            :value="store.settings.lineHeight"
-            @input="store.saveSettings({ lineHeight: Number(($event.target as HTMLInputElement).value) }); recalcPagination()"
-          />
-        </label>
-        <label class="st-row">
-          <span>版心宽度 ({{ store.settings.pageWidth }}px)</span>
-          <input
-            type="range"
-            min="520"
-            max="1280"
-            step="20"
-            :value="store.settings.pageWidth"
-            @input="store.saveSettings({ pageWidth: Number(($event.target as HTMLInputElement).value) }); recalcPagination()"
-          />
-        </label>
-        <label class="st-row">
-          <span>自动阅读模式</span>
-          <select
-            :value="store.settings.autoReadMode"
-            class="lc-select"
-            @change="store.saveSettings({ autoReadMode: ($event.target as HTMLSelectElement).value as 'scroll' | 'cover' })"
-          >
-            <option value="scroll">匀速滚动</option>
-            <option value="cover">番茄覆盖翻页</option>
-          </select>
-        </label>
-        <label class="st-check">
-          <input
-            type="checkbox"
-            :checked="store.settings.showReviewBubbles"
-            @change="store.saveSettings({ showReviewBubbles: ($event.target as HTMLInputElement).checked })"
-          />
-          <span>显示段评气泡</span>
-        </label>
-        <label class="st-check">
-          <input
-            type="checkbox"
-            :checked="store.settings.reviewBubbleInvert"
-            @change="store.saveSettings({ reviewBubbleInvert: ($event.target as HTMLInputElement).checked })"
-          />
-          <span>深色纸张评论气泡反色高亮</span>
-        </label>
-        <label class="st-check">
-          <input
-            type="checkbox"
-            :checked="store.settings.paragraphIndent"
-            @change="store.saveSettings({ paragraphIndent: ($event.target as HTMLInputElement).checked })"
-          />
-          <span>段首两字缩进</span>
-        </label>
-        <label class="st-check">
-          <input
-            type="checkbox"
-            :checked="store.settings.ttsMultiRoleEnabled"
-            @change="store.saveSettings({ ttsMultiRoleEnabled: ($event.target as HTMLInputElement).checked })"
-          />
-          <span>AI 多角色分镜听书</span>
-        </label>
-
-        <button class="lc-btn" @click="openRoleCastDialog">配置本书 AI 角色配音表</button>
-      </div>
     </aside>
 
-    <!-- 换源无头弹窗 -->
-    <GlassDialog v-model:open="changeSourceOpen" title="无缝换源" width="540px">
-      <div v-if="searchingSources" class="lc-empty" style="padding: 24px">正在全书源检索同名书...</div>
+    <!-- 图片点击放大 Lightbox（对齐 docs/8.png） -->
+    <div v-if="lightboxSrc" class="lightbox-mask" @click="lightboxSrc = ''">
+      <img :src="lightboxSrc" class="lightbox-img" alt="" @click.stop />
+      <button class="lightbox-close" @click="lightboxSrc = ''">
+        <X :size="22" />
+      </button>
+    </div>
+
+    <!-- 换源弹窗 -->
+    <GlassDialog v-model:open="changeSourceOpen" title="更换书源" width="600px">
+      <div v-if="searchingSources" class="lc-empty">正在全书源搜索同名书籍...</div>
+      <div v-else-if="!sourceCandidates.length" class="lc-empty">未找到其他可用书源</div>
       <div v-else class="cs-list">
         <button
           v-for="cand in sourceCandidates"
-          :key="`${cand.origin}_${cand.bookUrl}`"
+          :key="cand.bookUrl + cand.origin"
           class="cs-row lc-surface"
-          @click="applyChangeSource(cand)"
+          @click="applyNewSource(cand)"
         >
           <div class="cs-name">{{ cand.originName }}</div>
-          <div class="cs-sub">{{ cand.latestChapterTitle || cand.bookUrl }}</div>
+          <div class="cs-sub">{{ cand.latestChapterTitle || '未知最新章' }} · {{ cand.author }}</div>
         </button>
-        <div v-if="sourceCandidates.length === 0" class="lc-empty" style="padding: 20px">
-          未检索到其他可用书源
-        </div>
       </div>
       <template #footer>
         <button class="lc-btn" @click="changeSourceOpen = false">关闭</button>
       </template>
     </GlassDialog>
 
-    <!-- AI 角色配音表弹窗（对齐阅读C 2026-08-29 / 08-30 角色音色绑定） -->
+    <!-- 朗读引擎选择弹窗（SpeakEngineDialog 1:1） -->
+    <GlassDialog v-model:open="enginePickerOpen" title="选择朗读引擎与音色" width="520px">
+      <div class="eng-form">
+        <label class="eng-field">
+          <span>朗读引擎</span>
+          <select
+            class="lc-select"
+            :value="store.settings.ttsEngine"
+            @change="store.saveSettings({ ttsEngine: ($event.target as HTMLSelectElement).value as any })"
+          >
+            <option value="edge">Edge 神经语音（推荐 · 免费）</option>
+            <option value="system">Windows 系统语音（离线）</option>
+            <option value="http">自定义 HTTP TTS</option>
+            <option value="openai">OpenAI TTS</option>
+          </select>
+        </label>
+
+        <label v-if="store.settings.ttsEngine === 'edge'" class="eng-field">
+          <span>神经音色</span>
+          <select
+            class="lc-select"
+            :value="store.settings.ttsVoiceId"
+            @change="store.saveSettings({ ttsVoiceId: ($event.target as HTMLSelectElement).value })"
+          >
+            <option v-for="v in store.builtinTtsVoices" :key="v.id" :value="v.id">
+              {{ v.name }}
+            </option>
+          </select>
+        </label>
+
+        <label v-if="store.settings.ttsEngine === 'http'" class="eng-field">
+          <span>HTTP TTS 配置</span>
+          <select
+            class="lc-select"
+            :value="store.settings.ttsHttpId || ''"
+            @change="store.saveSettings({ ttsHttpId: Number(($event.target as HTMLSelectElement).value) || undefined })"
+          >
+            <option value="">请选择 HTTP TTS</option>
+            <option v-for="h in store.httpTts" :key="h.id" :value="h.id">
+              {{ h.name }}
+            </option>
+          </select>
+        </label>
+      </div>
+      <template #footer>
+        <button class="lc-btn primary" @click="enginePickerOpen = false">确定</button>
+      </template>
+    </GlassDialog>
+
+    <!-- AI 角色配音表弹窗 -->
     <GlassDialog v-model:open="roleCastOpen" :title="`AI 角色配音表 · ${book?.name || ''}`" width="600px">
       <div class="role-cast-body">
-        <div class="chip-row" style="margin-bottom: 12px">
+        <div class="role-top-row">
+          <label class="role-switch">
+            <input
+              type="checkbox"
+              :checked="store.settings.ttsMultiRoleEnabled"
+              @change="store.saveSettings({ ttsMultiRoleEnabled: ($event.target as HTMLInputElement).checked })"
+            />
+            <span>启用多角色演播</span>
+          </label>
           <button class="lc-btn sm primary" :disabled="analyzingRoles" @click="analyzeChapterRoles">
-            {{ analyzingRoles ? '正在分析本章角色...' : '分析本章说话人角色' }}
+            {{ analyzingRoles ? '正在分析本章角色...' : '分析本章说话人' }}
           </button>
-          <span class="ir-sub">支持为旁白、男女对白及每个出场人物独立绑定 TTS 音色</span>
         </div>
 
         <div v-for="slot in roleSlots" :key="`${slot.targetType}_${slot.targetKey}`" class="role-row">
@@ -636,7 +570,7 @@
       </template>
     </GlassDialog>
 
-    <!-- 划词查词 / 搜索引擎弹窗 -->
+    <!-- 查词弹窗 -->
     <GlassDialog v-model:open="dictDialogOpen" :title="`查词 / 搜索：${dictWord}`" width="440px">
       <div class="cs-list">
         <button
@@ -653,29 +587,30 @@
         <button class="lc-btn" @click="dictDialogOpen = false">关闭</button>
       </template>
     </GlassDialog>
+
+    <!-- 编辑章节内容弹窗 -->
+    <GlassDialog v-model:open="editContentOpen" title="编辑当前章正文" width="680px">
+      <textarea v-model="editContentText" class="lc-textarea" rows="16" />
+      <template #footer>
+        <button class="lc-btn" @click="editContentOpen = false">取消</button>
+        <button class="lc-btn primary" @click="applyEditedContent">保存修改</button>
+      </template>
+    </GlassDialog>
+
+    <!-- 书源登录弹窗（点击顶栏书源名 → 登录书源） -->
+    <SourceLoginDialog
+      v-model:open="sourceLoginOpen"
+      :source="currentBookSource"
+      @logged-in="loadChapter(chapterIndex, true)"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
-import {
-  ArrowLeft,
-  Bookmark as BookmarkIcon,
-  Bot,
-  Cloud,
-  Headphones,
-  ImagePlus,
-  List,
-  MessageSquare,
-  Play,
-  RefreshCw,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  X,
-} from 'lucide-vue-next';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { Headphones, MessageSquare, Pause, Play, X } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
-import { DICT_SEARCH_ENGINES, READER_THEMES, WINDOWS_FONT_PRESETS } from '../../shared/defaults';
+import { DICT_SEARCH_ENGINES } from '../../shared/defaults';
 import type {
   AiChatMessage,
   AiChatSession,
@@ -691,33 +626,63 @@ import type { ParsedChapterParagraphDto } from '../../shared/ipcApi';
 import { useAutoRead } from '@/hooks/useAutoRead';
 import { useTtsPlayer } from '@/hooks/useTtsPlayer';
 import GlassDialog from '@/components/GlassDialog.vue';
+import SourceLoginDialog from '@/components/SourceLoginDialog.vue';
+import ReadMenuOverlay from '@/components/reader/ReadMenuOverlay.vue';
+import AutoReadSheet from '@/components/reader/AutoReadSheet.vue';
+import ReadAloudSheet from '@/components/reader/ReadAloudSheet.vue';
+import ImmersiveAudioView from '@/components/reader/ImmersiveAudioView.vue';
+import ReadStyleSheet from '@/components/reader/ReadStyleSheet.vue';
+import MoreConfigSheet from '@/components/reader/MoreConfigSheet.vue';
+import TocBookmarkSheet from '@/components/reader/TocBookmarkSheet.vue';
+
+type ActiveSheet =
+  | null
+  | 'menu'
+  | 'auto'
+  | 'aloud'
+  | 'immersive'
+  | 'style'
+  | 'more'
+  | 'toc'
+  | 'find'
+  | 'review'
+  | 'ai';
 
 const store = useAppStore();
 const book = computed(() => store.activeBook);
 const readerTheme = computed(() => store.activeReaderTheme);
+const currentBookSource = computed(() =>
+  book.value ? store.bookSources.find((s) => s.bookSourceUrl === book.value?.origin) || null : null,
+);
 
 const scrollRef = ref<HTMLElement | null>(null);
 const articleRef = ref<HTMLElement | null>(null);
 const chapters = ref<BookChapter[]>([]);
+const cachedChapterIndices = ref<number[]>([]);
 const chapterIndex = ref(0);
 const paragraphs = ref<ParsedChapterParagraphDto[]>([]);
 const chapterAudioUrl = ref<string | undefined>(undefined);
 const loadingChapter = ref(false);
 const loadError = ref('');
-const chromeVisible = ref(true);
 
-const activeDrawer = ref<null | 'toc' | 'find' | 'bookmark' | 'review' | 'ai' | 'settings'>(null);
-const anyDrawerOpen = computed(() => Boolean(activeDrawer.value));
-const tocQuery = ref('');
+const activeSheet = ref<ActiveSheet>(null);
+const tocInitialTab = ref<'toc' | 'bookmark'>('toc');
 const bookmarks = ref<Bookmark[]>([]);
 const illustrations = ref<BookIllustration[]>([]);
 const pendingReviews = ref<PendingReviewComment[]>([]);
 
-// Pagination (paged / double-column mode)
+// Pagination
 const currentPage = ref(0);
 const totalPages = ref(1);
 
-// Book full-text search
+// Live clock for page header
+const clockText = ref('');
+function updateClock() {
+  const d = new Date();
+  clockText.value = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+// Search in book
 const findQuery = ref('');
 const findRegex = ref(false);
 const findSearched = ref(false);
@@ -726,39 +691,38 @@ const findMatches = ref<
 >([]);
 const highlightedParaIndex = ref(-1);
 
-// Review state
+// Review drawer
 const reviewTab = ref<'para' | 'chapter'>('para');
 const activeReviewPara = ref<ParsedChapterParagraphDto | null>(null);
 const activeReviewItems = ref<ReviewCommentItem[]>([]);
 const loadingReview = ref(false);
 const newCommentText = ref('');
 
-// Floating AI state (shared with AiCenterView sessions)
+// Floating AI
 const floatingAiSessionId = ref('');
 const floatingAiInput = ref('');
 const floatingAiStreaming = ref(false);
 const floatAiScroll = ref<HTMLElement | null>(null);
 
-// AI Role cast dialog
+// Dialogs
+const enginePickerOpen = ref(false);
 const roleCastOpen = ref(false);
 const analyzingRoles = ref(false);
 const detectedSpeakers = ref<string[]>([]);
 const bookBindings = ref<BookTtsVoiceBinding[]>([]);
-
-// Dict dialog
 const dictDialogOpen = ref(false);
 const dictWord = ref('');
-
-// AI purify & change source
-const purifying = ref(false);
 const changeSourceOpen = ref(false);
 const searchingSources = ref(false);
 const sourceCandidates = ref<SearchResultBook[]>([]);
+const editContentOpen = ref(false);
+const editContentText = ref('');
+const sourceLoginOpen = ref(false);
+const lightboxSrc = ref('');
 
 // Selection floating menu
 const selectionMenu = reactive({ visible: false, x: 0, y: 0, text: '' });
 
-// Para DOM refs
 const paraRefs = new Map<number, HTMLElement>();
 function setParaRef(idx: number, el: HTMLElement | null) {
   if (el) paraRefs.set(idx, el);
@@ -766,36 +730,89 @@ function setParaRef(idx: number, el: HTMLElement | null) {
 }
 
 const currentChapter = computed(() => chapters.value[chapterIndex.value] || null);
-const filteredChapters = computed(() => {
-  const q = tocQuery.value.trim().toLowerCase();
-  return q ? chapters.value.filter((c) => c.title.toLowerCase().includes(q)) : chapters.value;
+const displayTitle = computed(() => currentChapter.value?.title || book.value?.name || '');
+
+const isDarkReader = computed(() => {
+  if (store.settings.readerCustomBgColor) {
+    const hex = store.settings.readerCustomBgColor.replace('#', '');
+    if (hex.length === 6) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      return 0.299 * r + 0.587 * g + 0.114 * b < 128;
+    }
+  }
+  return readerTheme.value.isDark;
 });
 
-const drawerTitle = computed(() => {
-  const m = {
-    toc: '章节目录',
-    find: '全书全文搜索',
-    bookmark: '书签列表',
-    review: '段评 / 章评',
-    ai: '悬浮 AI 伴读',
-    settings: '排版与翻页设置',
-  };
-  return activeDrawer.value ? m[activeDrawer.value] : '';
+const readerBgImageUrl = computed(() => {
+  const p = store.settings.readerBgImage;
+  if (!p) return '';
+  if (/^(https?:|file:|data:)/i.test(p)) return p;
+  return `file:///${p.replace(/\\/g, '/')}`;
 });
+
+const rootStyle = computed(() => ({
+  background: store.settings.readerCustomBgColor || readerTheme.value.bg,
+  color: store.settings.readerCustomTextColor || readerTheme.value.text,
+  '--rd-sub': readerTheme.value.subText,
+  '--rd-accent': store.settings.readerCustomAccentColor || readerTheme.value.accent,
+}));
 
 const articleStyle = computed(() => {
+  const s = store.settings;
+  const weightMap = { light: '300', normal: '400', bold: '600' } as const;
   const base: Record<string, string> = {
-    fontFamily: store.settings.fontFamily,
-    fontSize: `${store.settings.fontSize}px`,
-    lineHeight: String(store.settings.lineHeight),
-    letterSpacing: `${store.settings.letterSpacing}px`,
+    fontFamily: s.fontFamily,
+    fontWeight: weightMap[s.fontWeight || 'normal'],
+    fontSize: `${s.fontSize}px`,
+    lineHeight: String(s.lineHeight),
+    letterSpacing: `${s.letterSpacing}px`,
+    paddingTop: `${s.readerPaddingTop ?? 24}px`,
+    paddingBottom: `${s.readerPaddingBottom ?? 24}px`,
+    paddingLeft: `${s.readerPaddingLeft ?? 36}px`,
+    paddingRight: `${s.readerPaddingRight ?? 36}px`,
   };
-  if (store.settings.pageMode === 'scroll') {
-    base.maxWidth = `${store.settings.pageWidth}px`;
+  if (s.textShadow > 0) {
+    const alpha = Math.min(0.65, (s.textShadow / 100) * 0.65);
+    base.textShadow = `0 1px 2px rgba(0, 0, 0, ${alpha.toFixed(2)})`;
+  }
+  if (s.pageMode === 'scroll') {
+    base.maxWidth = `${s.pageWidth}px`;
   } else {
+    const ms = Math.max(0, Math.min(2000, s.pageAnimSpeed ?? 300));
+    base.transition = s.pageAnim === 'none' ? 'none' : `transform ${ms}ms cubic-bezier(0.22, 1, 0.36, 1)`;
     base.transform = `translateX(calc(-${currentPage.value} * (100% + 48px)))`;
   }
   return base;
+});
+
+const paraStyle = computed(() => {
+  const s = store.settings;
+  const indent = s.paragraphIndentCount ?? (s.paragraphIndent ? 2 : 0);
+  const st: Record<string, string> = {
+    textIndent: indent > 0 ? `${indent}em` : '0',
+  };
+  if (s.textUnderline === 'solid') st.textDecoration = 'underline solid';
+  else if (s.textUnderline === 'dashed') st.textDecoration = 'underline dashed';
+  return st;
+});
+
+const chapterProgressPercent = computed(() => {
+  if (!chapters.value.length) return '0.0';
+  const chFrac = (chapterIndex.value + (totalPages.value > 1 ? currentPage.value / totalPages.value : 0)) / chapters.value.length;
+  return (Math.min(1, Math.max(0, chFrac)) * 100).toFixed(1);
+});
+
+const hasPageBookmark = computed(() =>
+  bookmarks.value.some((b) => b.chapterIndex === chapterIndex.value && b.isPageBookmark),
+);
+
+const sideDrawerTitle = computed(() => {
+  if (activeSheet.value === 'find') return '全文搜索';
+  if (activeSheet.value === 'review') return '段评 / 章评';
+  if (activeSheet.value === 'ai') return '伴读 AI';
+  return '';
 });
 
 const displayedReviewItems = computed<ReviewCommentItem[]>(() => {
@@ -822,9 +839,7 @@ const roleSlots = computed(() => {
     { targetType: 'dialogue_female', targetKey: 'dialogue_female', label: '女性对白默认池' },
   ];
   for (const sp of detectedSpeakers.value) {
-    if (sp && sp !== '旁白') {
-      base.push({ targetType: 'character', targetKey: sp, label: sp });
-    }
+    if (sp && sp !== '旁白') base.push({ targetType: 'character', targetKey: sp, label: sp });
   }
   for (const b of bookBindings.value) {
     if (b.targetType === 'character' && !base.some((x) => x.targetKey === b.targetKey)) {
@@ -834,16 +849,20 @@ const roleSlots = computed(() => {
   return base;
 });
 
-let readStartTs = Date.now();
-let readTrackTimer: ReturnType<typeof setInterval> | null = null;
-let offAiChunk: (() => void) | null = null;
-
+// ==================== AutoRead (1:1 AutoPager) ====================
 const autoRead = useAutoRead({
   scrollEl: scrollRef,
-  getSpeed: () => store.settings.autoReadSpeed,
-  getMode: () => store.settings.autoReadMode,
+  getSpeedSeconds: () => store.settings.autoReadSpeed || 10,
+  getMode: () => (store.settings.autoReadMode === 'timed' ? 'timed' : 'scroll'),
+  isScrollPageMode: () => store.settings.pageMode === 'scroll',
   getPauseOnWheel: () => store.settings.autoReadPauseOnWheel,
   getResumeDelayMs: () => store.settings.autoReadResumeDelayMs,
+  onNextPage: async () => {
+    const beforeCh = chapterIndex.value;
+    const beforePage = currentPage.value;
+    await turnPage(1);
+    return chapterIndex.value !== beforeCh || currentPage.value !== beforePage;
+  },
   onChapterEnd: async () => {
     if (chapterIndex.value < chapters.value.length - 1) {
       await loadChapter(chapterIndex.value + 1);
@@ -853,12 +872,32 @@ const autoRead = useAutoRead({
   },
 });
 
+// Pause auto-read whenever any sheet or dialog is open; resume on close (exact Android bottomDialog behavior!)
+const anyOverlayOpen = computed(
+  () =>
+    activeSheet.value !== null ||
+    changeSourceOpen.value ||
+    enginePickerOpen.value ||
+    roleCastOpen.value ||
+    dictDialogOpen.value ||
+    editContentOpen.value ||
+    sourceLoginOpen.value ||
+    Boolean(lightboxSrc.value),
+);
+
+watch(anyOverlayOpen, (open) => {
+  if (!autoRead.active.value) return;
+  if (open) autoRead.pause();
+  else autoRead.resume();
+});
+
+// ==================== TTS ReadAloud ====================
 const tts = useTtsPlayer({
   getBookUrl: () => book.value?.bookUrl || '',
   getParagraphs: () => paragraphs.value.map((p) => p.text),
   getEngine: () => store.settings.ttsEngine,
   getVoiceId: () => store.settings.ttsVoiceId,
-  getRate: () => store.settings.ttsRate,
+  getRate: () => (store.settings.ttsFollowSystemRate ? 1.0 : store.settings.ttsRate),
   getVolume: () => store.settings.ttsVolume,
   getHttpTtsId: () => store.settings.ttsHttpId,
   getMultiRoleEnabled: () => store.settings.ttsMultiRoleEnabled,
@@ -877,6 +916,7 @@ const tts = useTtsPlayer({
   onError: (msg) => store.toast(msg, 'error'),
 });
 
+// ==================== Pagination & Navigation ====================
 function recalcPagination() {
   nextTick(() => {
     if (store.settings.pageMode === 'scroll' || !scrollRef.value || !articleRef.value) {
@@ -891,10 +931,23 @@ function recalcPagination() {
   });
 }
 
+watch(
+  () => [
+    store.settings.pageMode,
+    store.settings.fontSize,
+    store.settings.lineHeight,
+    store.settings.letterSpacing,
+    store.settings.paragraphSpacing,
+    store.settings.readerPaddingLeft,
+    store.settings.readerPaddingRight,
+  ],
+  () => recalcPagination(),
+);
+
 async function turnPage(delta: number) {
   if (store.settings.pageMode === 'scroll') {
-    if (delta > 0) goNextChapter();
-    else goPrevChapter();
+    if (delta > 0) await goNextChapter();
+    else await goPrevChapter();
     return;
   }
   const next = currentPage.value + delta;
@@ -915,22 +968,43 @@ async function turnPage(delta: number) {
 let wheelCooldown = 0;
 function onViewportWheel(ev: WheelEvent) {
   autoRead.notifyUserScroll();
-  if (store.settings.pageMode !== 'scroll') {
+  if (store.settings.pageMode !== 'scroll' && store.settings.mouseWheelPage) {
     ev.preventDefault();
     const now = Date.now();
-    if (now - wheelCooldown < 240) return;
+    if (now - wheelCooldown < 220) return;
     wheelCooldown = now;
-    if (ev.deltaY > 0) turnPage(1);
-    else if (ev.deltaY < 0) turnPage(-1);
+    if (ev.deltaY > 0) void turnPage(1);
+    else if (ev.deltaY < 0) void turnPage(-1);
   }
 }
 
-async function setPageMode(mode: 'scroll' | 'paged' | 'double') {
-  await store.saveSettings({ pageMode: mode });
-  currentPage.value = 0;
-  recalcPagination();
+function onCanvasClick(ev: MouseEvent) {
+  selectionMenu.visible = false;
+  if (window.getSelection()?.toString().trim()) return;
+  if (activeSheet.value) {
+    activeSheet.value = null;
+    return;
+  }
+  const ratio = ev.clientX / window.innerWidth;
+  if (store.settings.pageMode !== 'scroll') {
+    if (ratio < 0.25) {
+      void turnPage(-1);
+      return;
+    }
+    if (ratio > 0.75) {
+      void turnPage(1);
+      return;
+    }
+  }
+  // Exact legadoC behavior: clicking center while auto-reading opens AutoReadDialog!
+  if (autoRead.active.value) {
+    activeSheet.value = 'auto';
+  } else {
+    activeSheet.value = 'menu';
+  }
 }
 
+// ==================== Loading & Chapter Ops ====================
 async function initReader() {
   if (!book.value) return;
   chapterIndex.value = book.value.durChapterIndex || 0;
@@ -943,6 +1017,7 @@ async function initReader() {
     }
   }
   chapters.value = list;
+  cachedChapterIndices.value = await window.legado.getCachedChapterIndices(book.value.bookUrl);
   bookmarks.value = await window.legado.getBookmarks(book.value.bookUrl);
   pendingReviews.value = await window.legado.getPendingReviews(book.value.bookUrl);
   bookBindings.value = await window.legado.getTtsVoiceBindings(book.value.bookUrl);
@@ -964,6 +1039,7 @@ async function loadChapter(idx: number, force = false) {
     illustrations.value = await window.legado.getIllustrations(book.value.bookUrl, idx);
     if (scrollRef.value) scrollRef.value.scrollTop = 0;
     recalcPagination();
+    cachedChapterIndices.value = await window.legado.getCachedChapterIndices(book.value.bookUrl);
 
     const ch = chapters.value[idx];
     await window.legado.saveBook({
@@ -982,48 +1058,265 @@ async function loadChapter(idx: number, force = false) {
   }
 }
 
-function goPrevChapter() {
-  if (chapterIndex.value > 0) loadChapter(chapterIndex.value - 1);
-}
-function goNextChapter() {
-  if (chapterIndex.value < chapters.value.length - 1) loadChapter(chapterIndex.value + 1);
+async function goPrevChapter() {
+  if (chapterIndex.value > 0) await loadChapter(chapterIndex.value - 1);
 }
 
-async function refreshToc() {
+async function goNextChapter() {
+  if (chapterIndex.value < chapters.value.length - 1) await loadChapter(chapterIndex.value + 1);
+}
+
+// ==================== Menu & Sheet Handlers ====================
+function openCurrentBookInfo() {
   if (!book.value) return;
-  try {
+  activeSheet.value = null;
+  store.openBookInfo(book.value);
+}
+
+function openTocSheet(initial: 'toc' | 'bookmark') {
+  tocInitialTab.value = initial;
+  activeSheet.value = 'toc';
+}
+
+function onToggleAutoRead() {
+  if (autoRead.active.value) {
+    autoRead.stop();
+    activeSheet.value = null;
+  } else {
+    if (tts.playing.value) tts.stop();
+    autoRead.start();
+    activeSheet.value = null;
+    store.toast(`已开始自动翻页（${store.settings.autoReadSpeed || 10}s/页，点击屏幕中央调速）`);
+  }
+}
+
+function stopAutoRead() {
+  autoRead.stop();
+  activeSheet.value = null;
+}
+
+function onOpenReadAloud() {
+  if (autoRead.active.value) autoRead.stop();
+  activeSheet.value = 'aloud';
+  if (!tts.playing.value) {
+    void tts.start(0);
+  }
+}
+
+function onToggleTtsPlay() {
+  if (!tts.playing.value) void tts.start(0);
+  else tts.togglePause();
+}
+
+function stopTts() {
+  tts.stop();
+  activeSheet.value = null;
+}
+
+function cycleTimerPreset() {
+  const presets = [0, 15, 30, 60, 90];
+  const cur = store.settings.ttsTimerMinutes || 0;
+  const next = presets[(presets.indexOf(cur) + 1) % presets.length];
+  void store.saveSettings({ ttsTimerMinutes: next });
+  tts.setSleepTimer(next);
+  store.toast(next === 0 ? '已关闭定时停止' : `已设定时 ${next} 分钟`);
+}
+
+function cycleTtsRate() {
+  const rates = [0.8, 1.0, 1.2, 1.5, 2.0];
+  const cur = store.settings.ttsRate || 1.0;
+  const idx = rates.findIndex((r) => r > cur + 0.05);
+  const next = idx >= 0 ? rates[idx] : rates[0];
+  void store.saveSettings({ ttsFollowSystemRate: false, ttsRate: next });
+}
+
+function toggleNightReader() {
+  if (isDarkReader.value) {
+    void store.saveSettings({
+      themeMode: 'light',
+      readerThemeId: 'warm-paper',
+      readerCustomBgColor: '',
+      readerCustomTextColor: '',
+    });
+  } else {
+    void store.saveSettings({
+      themeMode: 'dark',
+      readerThemeId: 'night-slate',
+      readerCustomBgColor: '',
+      readerCustomTextColor: '',
+    });
+  }
+}
+
+function openReplaceRules() {
+  activeSheet.value = null;
+  store.subPage = 'replace';
+}
+
+function openTtsSettings() {
+  activeSheet.value = null;
+  store.subPage = 'tts';
+}
+
+async function cacheNextChapters() {
+  if (!book.value) return;
+  const end = Math.min(chapters.value.length - 1, chapterIndex.value + 50);
+  store.toast(`正在后台缓存第 ${chapterIndex.value + 1} ~ ${end + 1} 章...`);
+  const res = await window.legado.cacheChaptersBatch(book.value.bookUrl, chapterIndex.value, end);
+  cachedChapterIndices.value = await window.legado.getCachedChapterIndices(book.value.bookUrl);
+  store.toast(`缓存完成：成功 ${res.done} 章，失败 ${res.failed} 章`, 'success');
+}
+
+async function cacheCurrentTts() {
+  if (!book.value) return;
+  const end = Math.min(chapters.value.length - 1, chapterIndex.value + 4);
+  store.toast(`正在缓存第 ${chapterIndex.value + 1} ~ ${end + 1} 章朗读音频...`);
+  const res = await window.legado.cacheChapterTtsAudio(book.value.bookUrl, chapterIndex.value, end);
+  store.toast(`TTS 缓存完成：${res.chaptersDone} 章 / ${res.segmentsCached} 段`, 'success');
+}
+
+async function handleSourceAction(action: 'login' | 'edit' | 'disable') {
+  if (!currentBookSource.value) {
+    store.toast('未找到当前书源', 'error');
+    return;
+  }
+  activeSheet.value = null;
+  if (action === 'login') {
+    sourceLoginOpen.value = true;
+  } else if (action === 'edit') {
+    store.subPage = 'sources';
+  } else if (action === 'disable') {
+    await window.legado.saveBookSources([{ ...currentBookSource.value, enabled: false }]);
+    await store.reloadSources();
+    store.toast(`已禁用书源：${currentBookSource.value.bookSourceName}`);
+  }
+}
+
+async function handleMoreAction(action: string) {
+  if (!book.value) return;
+  if (action === 'add_bookmark') {
+    await addQuickBookmark();
+  } else if (action === 'edit_content') {
+    editContentText.value = paragraphs.value.map((p) => p.text).join('\n');
+    editContentOpen.value = true;
+    activeSheet.value = null;
+  } else if (action === 'page_anim') {
+    activeSheet.value = 'style';
+  } else if (action === 'pull_cloud') {
+    await pullProgressCloud();
+  } else if (action === 'push_cloud') {
+    await syncProgressCloud();
+  } else if (action === 'toggle_replace') {
+    const next = book.value.readConfig?.useReplaceRule === false;
+    await window.legado.saveBook({
+      ...book.value,
+      readConfig: { ...(book.value.readConfig || {}), useReplaceRule: next },
+    });
+    await store.reloadBooks();
+    await loadChapter(chapterIndex.value, true);
+    store.toast(next ? '已开启替换净化' : '已关闭替换净化');
+  } else if (action === 'highlights') {
+    activeSheet.value = null;
+    store.subPage = 'highlights';
+  } else if (action === 'ai_purify') {
+    activeSheet.value = null;
+    await runAiPurify();
+  } else if (action === 'floating_ai') {
+    await openFloatingAi('');
+  } else if (action === 'insert_illustration') {
+    activeSheet.value = null;
+    await insertIllustration();
+  } else if (action === 'toggle_reverse_toc') {
+    const next = !book.value.readConfig?.reverseToc;
+    await window.legado.saveBook({
+      ...book.value,
+      readConfig: { ...(book.value.readConfig || {}), reverseToc: next },
+    });
+    chapters.value = [...chapters.value].reverse();
+    await store.reloadBooks();
+    store.toast(next ? '目录已反转' : '目录已恢复正序');
+  } else if (action === 'update_toc') {
     chapters.value = await window.legado.refreshChapters(book.value.bookUrl);
-    store.toast(`目录已刷新，共 ${chapters.value.length} 章`, 'success');
-  } catch (e) {
-    store.toast(`刷新目录失败: ${(e as Error).message}`, 'error');
+    store.toast(`目录已更新，共 ${chapters.value.length} 章`, 'success');
+  } else if (action === 'export_txt') {
+    const dest = await window.legado.pickSaveFile({
+      title: '导出 TXT',
+      defaultName: `${book.value.name}.txt`,
+      filters: [{ name: 'TXT', extensions: ['txt'] }],
+    });
+    if (dest) {
+      const r = await window.legado.exportBookFile(book.value.bookUrl, dest, 'txt');
+      store.toast(`导出完成：${r.exported}/${r.planned} 章`, 'success');
+    }
+  } else if (action === 'logs') {
+    activeSheet.value = null;
+    store.subPage = 'logs';
   }
 }
 
-function openDrawer(name: 'toc' | 'find' | 'bookmark' | 'review' | 'ai' | 'settings') {
-  activeDrawer.value = activeDrawer.value === name ? null : name;
+function applyEditedContent() {
+  const lines = editContentText.value.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  paragraphs.value = lines.map((text, index) => ({ index, text: text.trim(), images: [], bubbles: [] }));
+  editContentOpen.value = false;
+  recalcPagination();
+  store.toast('已更新本章显示内容', 'success');
 }
 
-function onCanvasClick(ev: MouseEvent) {
-  selectionMenu.visible = false;
-  if (store.settings.pageMode !== 'scroll' && !anyDrawerOpen.value) {
-    const ratio = ev.clientX / window.innerWidth;
-    if (ratio < 0.25) {
-      turnPage(-1);
-      return;
-    }
-    if (ratio > 0.75) {
-      turnPage(1);
-      return;
-    }
+// ==================== Bookmarks & Page Bookmark ====================
+async function togglePageBookmark() {
+  if (!book.value) return;
+  const existing = bookmarks.value.find((b) => b.chapterIndex === chapterIndex.value && b.isPageBookmark);
+  if (existing) {
+    bookmarks.value = await window.legado.deleteBookmark(existing.time);
+    store.toast('已取消整页书签');
+  } else {
+    bookmarks.value = await window.legado.saveBookmark({
+      time: Date.now(),
+      bookName: book.value.name,
+      bookAuthor: book.value.author,
+      bookUrl: book.value.bookUrl,
+      chapterIndex: chapterIndex.value,
+      chapterPos: currentPage.value,
+      chapterName: currentChapter.value?.title || '',
+      bookText: paragraphs.value[0]?.text.slice(0, 80) || '',
+      content: '',
+      style: 1,
+      color: store.settings.pageBookmarkColor || '#0A84FF',
+      isPageBookmark: true,
+    });
+    store.toast('已添加整页书签', 'success');
   }
-  if (!anyDrawerOpen.value) chromeVisible.value = !chromeVisible.value;
 }
 
+async function addQuickBookmark() {
+  if (!book.value) return;
+  bookmarks.value = await window.legado.saveBookmark({
+    time: Date.now(),
+    bookName: book.value.name,
+    bookAuthor: book.value.author,
+    bookUrl: book.value.bookUrl,
+    chapterIndex: chapterIndex.value,
+    chapterPos: currentPage.value,
+    chapterName: currentChapter.value?.title || '',
+    bookText: paragraphs.value[0]?.text.slice(0, 100) || '',
+    content: '',
+    style: 1,
+    color: '#0A84FF',
+    isPageBookmark: true,
+  });
+  store.toast('书签已保存', 'success');
+}
+
+async function deleteBookmarkItem(time: number) {
+  bookmarks.value = await window.legado.deleteBookmark(time);
+  store.toast('已删除书签');
+}
+
+// ==================== Highlight & Search ====================
 function escapeHtml(s: string) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/** 增强高亮规则渲染（支持单/双/波浪下划线、删除线、加粗、文字色与背景色） */
 function renderHighlightedText(text: string): string {
   let html = escapeHtml(text);
   for (const rule of store.highlightRules.filter((r) => r.enabled && r.pattern)) {
@@ -1056,7 +1349,6 @@ function renderHighlightedText(text: string): string {
   return html;
 }
 
-// Book full-text search
 async function runBookSearch() {
   if (!book.value || !findQuery.value.trim()) return;
   findSearched.value = true;
@@ -1066,10 +1358,9 @@ async function runBookSearch() {
 }
 
 async function jumpToSearchMatch(m: { chapterIndex: number; paragraphIndex: number }) {
-  if (m.chapterIndex !== chapterIndex.value) {
-    await loadChapter(m.chapterIndex);
-  }
+  if (m.chapterIndex !== chapterIndex.value) await loadChapter(m.chapterIndex);
   highlightedParaIndex.value = m.paragraphIndex;
+  activeSheet.value = null;
   nextTick(() => {
     paraRefs.get(m.paragraphIndex)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
@@ -1078,7 +1369,7 @@ async function jumpToSearchMatch(m: { chapterIndex: number; paragraphIndex: numb
   }, 3000);
 }
 
-// Reviews
+// ==================== Reviews ====================
 function getBubbleCount(p: ParsedChapterParagraphDto): number {
   const remote = p.bubbles.reduce((acc, b) => acc + (b.count || 0), 0);
   const local = pendingReviews.value.filter(
@@ -1091,7 +1382,7 @@ async function openReviewForParagraph(p: ParsedChapterParagraphDto) {
   if (!book.value) return;
   reviewTab.value = 'para';
   activeReviewPara.value = p;
-  activeDrawer.value = 'review';
+  activeSheet.value = 'review';
   loadingReview.value = true;
   try {
     const bubble = p.bubbles[0] || {
@@ -1147,7 +1438,7 @@ async function submitParagraphComment() {
   store.toast(isChapter ? '章评已发表' : '段评已发表', 'success');
 }
 
-// Floating AI companion (shares session with full-screen AiCenterView)
+// ==================== Floating AI & Purify ====================
 async function ensureFloatingAiSession(): Promise<AiChatSession> {
   let existing = store.aiSessions.find(
     (s) => s.id === floatingAiSessionId.value || (book.value && s.bookUrl === book.value.bookUrl),
@@ -1172,7 +1463,7 @@ async function ensureFloatingAiSession(): Promise<AiChatSession> {
 async function openFloatingAi(prefill: string) {
   await ensureFloatingAiSession();
   if (prefill) floatingAiInput.value = prefill;
-  activeDrawer.value = 'ai';
+  activeSheet.value = 'ai';
 }
 
 function openAiFullScreen() {
@@ -1187,12 +1478,7 @@ async function sendFloatingAi() {
   const text = floatingAiInput.value.trim();
   if (!text || floatingAiStreaming.value) return;
   const sess = await ensureFloatingAiSession();
-  sess.messages.push({
-    id: `u_${Date.now()}`,
-    role: 'user',
-    content: text,
-    createdAt: Date.now(),
-  });
+  sess.messages.push({ id: `u_${Date.now()}`, role: 'user', content: text, createdAt: Date.now() });
   const aMsg: AiChatMessage = {
     id: `a_${Date.now() + 1}`,
     role: 'assistant',
@@ -1203,49 +1489,187 @@ async function sendFloatingAi() {
   sess.messages.push(aMsg);
   floatingAiInput.value = '';
   floatingAiStreaming.value = true;
-
   try {
-    const ctxNote = book.value
-      ? `当前正在阅读《${book.value.name}》-「${currentChapter.value?.title || ''}」。`
-      : '';
-    const history = [
-      { role: 'system' as const, content: `${store.settings.aiSystemPrompt}\n${ctxNote}` },
-      ...sess.messages
-        .slice(0, -1)
-        .slice(-12)
-        .map((m) => ({ role: m.role, content: m.content })),
-    ];
-    const res = await window.legado.streamAiChat({ sessionId: sess.id, messages: history });
+    const sysPrompt = `${store.settings.aiSystemPrompt}\n当前阅读书籍：《${book.value?.name || ''}》· 章节：${currentChapter.value?.title || ''}`;
+    const res = await window.legado.streamAiChat({
+      sessionId: sess.id,
+      messages: [
+        { role: 'system', content: sysPrompt },
+        ...sess.messages.slice(0, -1).map((m) => ({ role: m.role, content: m.content })),
+      ],
+    });
     aMsg.content = res.content;
     aMsg.reasoning = res.reasoning;
     aMsg.usage = res.usage;
     sess.updatedAt = Date.now();
-    store.aiSessions = await window.legado.saveAiSession(JSON.parse(JSON.stringify(sess)));
+    store.aiSessions = await window.legado.saveAiSession(sess);
   } catch (e) {
-    aMsg.content = `请求出错：${(e as Error).message}`;
-    store.toast((e as Error).message, 'error');
+    aMsg.content = `请求失败：${(e as Error).message}`;
+    store.toast(`AI 请求失败: ${(e as Error).message}`, 'error');
   } finally {
     floatingAiStreaming.value = false;
   }
 }
 
-// Selection menu actions
+async function runAiPurify() {
+  if (!book.value || !paragraphs.value.length) return;
+  store.toast('正在使用 AI 净化本章正文...');
+  try {
+    const res = await window.legado.purifyChapterWithAi(
+      book.value.name,
+      paragraphs.value.map((p) => p.text),
+      store.settings.aiPurify,
+    );
+    paragraphs.value = res.cleanedParagraphs.map((t, i) => ({
+      index: i,
+      text: t,
+      images: paragraphs.value[i]?.images || [],
+      bubbles: paragraphs.value[i]?.bubbles || [],
+    }));
+    if (res.suggestedRules.length) {
+      store.replaceRules = await window.legado.saveReplaceRules(res.suggestedRules);
+    }
+    store.toast(res.summary || 'AI 章节净化完成', 'success');
+  } catch (e) {
+    store.toast(`AI 净化失败: ${(e as Error).message}`, 'error');
+  }
+}
+
+// ==================== Role Cast, Change Source, Illustrations, Selection ====================
+function openRoleCastDialog() {
+  roleCastOpen.value = true;
+}
+
+async function analyzeChapterRoles() {
+  analyzingRoles.value = true;
+  try {
+    const segs = await window.legado.analyzeStoryboard(paragraphs.value.map((p) => p.text));
+    detectedSpeakers.value = Array.from(new Set(segs.map((s) => s.speakerName).filter(Boolean)));
+    store.toast(`识别到 ${detectedSpeakers.value.length} 个角色`, 'success');
+  } finally {
+    analyzingRoles.value = false;
+  }
+}
+
+function getBoundVoice(targetType: BookTtsVoiceBinding['targetType'], targetKey: string): string {
+  return bookBindings.value.find((b) => b.targetType === targetType && b.targetKey === targetKey)?.voiceId || '';
+}
+
+async function bindRoleVoice(
+  targetType: BookTtsVoiceBinding['targetType'],
+  targetKey: string,
+  voiceId: string,
+) {
+  if (!book.value) return;
+  const existing = bookBindings.value.find((b) => b.targetType === targetType && b.targetKey === targetKey);
+  if (!voiceId) {
+    if (existing) bookBindings.value = await window.legado.deleteTtsVoiceBinding(existing.id);
+    return;
+  }
+  bookBindings.value = await window.legado.saveTtsVoiceBinding({
+    id: existing?.id || `vb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    bookUrl: book.value.bookUrl,
+    targetType,
+    targetKey,
+    engine: store.settings.ttsEngine,
+    voiceId,
+  });
+  store.toast(`已绑定「${targetKey}」专属音色`, 'success');
+}
+
+async function openChangeSource() {
+  if (!book.value) return;
+  activeSheet.value = null;
+  changeSourceOpen.value = true;
+  searchingSources.value = true;
+  try {
+    const list = await window.legado.searchBooks(book.value.name);
+    const flat: SearchResultBook[] = [];
+    for (const item of list) {
+      if (item.origins?.length) flat.push(...item.origins);
+      else flat.push(item);
+    }
+    sourceCandidates.value = flat.filter((x) => x.origin !== book.value?.origin);
+  } catch (e) {
+    store.toast(`换源搜索失败: ${(e as Error).message}`, 'error');
+  } finally {
+    searchingSources.value = false;
+  }
+}
+
+async function applyNewSource(cand: SearchResultBook) {
+  if (!book.value) return;
+  const oldUrl = book.value.bookUrl;
+  const updated = {
+    ...book.value,
+    bookUrl: cand.bookUrl,
+    tocUrl: cand.tocUrl || cand.bookUrl,
+    origin: cand.origin,
+    originName: cand.originName,
+    latestChapterTitle: cand.latestChapterTitle || book.value.latestChapterTitle,
+  };
+  await window.legado.saveBook(updated);
+  if (oldUrl !== cand.bookUrl) await window.legado.deleteBook(oldUrl);
+  await store.reloadBooks();
+  store.activeBookUrl = cand.bookUrl;
+  changeSourceOpen.value = false;
+  await initReader();
+  store.toast(`已换源至「${cand.originName}」`, 'success');
+}
+
+function illustrationsAt(paraIdx: number) {
+  return illustrations.value.filter((i) => i.paragraphIndex === paraIdx);
+}
+
+async function insertIllustration() {
+  if (!book.value) return;
+  const files = await window.legado.pickFiles({
+    title: '选择要插入本章的配图',
+    filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+    multi: true,
+  });
+  if (!files.length) return;
+  const images = files.map((f) => `file:///${f.replace(/\\/g, '/')}`);
+  const layoutType =
+    images.length === 1 ? 'single' : images.length === 2 ? 'double' : images.length === 3 ? 'triple' : 'quad_grid';
+  illustrations.value = await window.legado.saveIllustration({
+    id: `ill_${Date.now()}`,
+    bookUrl: book.value.bookUrl,
+    chapterIndex: chapterIndex.value,
+    paragraphIndex: Math.min(2, Math.max(0, paragraphs.value.length - 1)),
+    anchorType: 'between_paragraphs',
+    layoutType,
+    images,
+    note: '本地配图',
+    createdAt: Date.now(),
+  });
+  store.toast(`已插入 ${images.length} 张配图`, 'success');
+}
+
+async function removeIllustration(id: string) {
+  illustrations.value = await window.legado.deleteIllustration(id);
+}
+
+function openLightbox(src: string) {
+  lightboxSrc.value = src;
+}
+
 function onTextSelection(ev: MouseEvent) {
   const sel = window.getSelection()?.toString().trim() || '';
-  if (sel.length < 2) {
+  if (!sel || sel.length < 2) {
     selectionMenu.visible = false;
     return;
   }
   selectionMenu.text = sel;
   selectionMenu.x = Math.min(window.innerWidth - 360, Math.max(20, ev.clientX - 140));
-  selectionMenu.y = Math.max(56, ev.clientY - 52);
+  selectionMenu.y = Math.max(60, ev.clientY - 52);
   selectionMenu.visible = true;
 }
 
-function copySelection() {
-  navigator.clipboard.writeText(selectionMenu.text);
+async function copySelection() {
+  await navigator.clipboard.writeText(selectionMenu.text);
   selectionMenu.visible = false;
-  store.toast('已复制到剪贴板');
+  store.toast('已复制选中正文');
 }
 
 function openDictForSelection() {
@@ -1256,7 +1680,7 @@ function openDictForSelection() {
 
 function openDictEngine(tpl: string) {
   const url = tpl.replace('{{word}}', encodeURIComponent(dictWord.value));
-  window.legado.openExternal(url);
+  void window.legado.openExternal(url);
   dictDialogOpen.value = false;
 }
 
@@ -1268,9 +1692,9 @@ async function bookmarkSelection() {
     bookAuthor: book.value.author,
     bookUrl: book.value.bookUrl,
     chapterIndex: chapterIndex.value,
-    chapterPos: 0,
+    chapterPos: currentPage.value,
     chapterName: currentChapter.value?.title || '',
-    bookText: selectionMenu.text.slice(0, 120),
+    bookText: selectionMenu.text,
     content: '',
     style: 1,
     color: '#0A84FF',
@@ -1281,306 +1705,107 @@ async function bookmarkSelection() {
 }
 
 function commentSelection() {
+  newCommentText.value = `「${selectionMenu.text.slice(0, 60)}」`;
   selectionMenu.visible = false;
-  const hit =
-    paragraphs.value.find((p) => p.text.includes(selectionMenu.text.slice(0, 16))) ||
-    paragraphs.value[0];
-  if (hit) openReviewForParagraph(hit);
+  activeSheet.value = 'review';
 }
 
 function askAiSelection() {
-  const quote = selectionMenu.text;
+  const q = `请帮我解析《${book.value?.name || ''}》中的这段内容：\n「${selectionMenu.text}」`;
   selectionMenu.visible = false;
-  openFloatingAi(`请解析下面这段原文：\n「${quote}」`);
+  void openFloatingAi(q);
 }
 
 async function sendToCreationCard() {
-  const quote = selectionMenu.text;
-  selectionMenu.visible = false;
-  store.creationCards = await window.legado.saveCreationCard({
+  await window.legado.saveCreationCard({
     id: `card_${Date.now()}`,
     zone: 'selectedText',
-    title: `${book.value?.name || '选段'} · ${currentChapter.value?.title?.slice(0, 12) || ''}`,
-    content: quote,
+    title: `${book.value?.name || '书摘'} · ${currentChapter.value?.title || ''}`,
+    content: selectionMenu.text,
     bookUrl: book.value?.bookUrl,
     enabled: true,
     createdAt: Date.now(),
   });
-  store.toast('已暂存至 AI 创作「选中文本」卡片', 'success');
-}
-
-// Role Cast dialog
-async function openRoleCastDialog() {
-  if (!book.value) return;
-  bookBindings.value = await window.legado.getTtsVoiceBindings(book.value.bookUrl);
-  roleCastOpen.value = true;
-}
-
-async function analyzeChapterRoles() {
-  analyzingRoles.value = true;
-  try {
-    const segs = await window.legado.analyzeStoryboard(paragraphs.value.map((p) => p.text));
-    const names = Array.from(new Set(segs.map((s) => s.speakerName).filter((n) => n && n !== '旁白')));
-    detectedSpeakers.value = names;
-    store.toast(`识别到 ${names.length} 位角色`, 'success');
-  } catch (e) {
-    store.toast(`分析失败: ${(e as Error).message}`, 'error');
-  } finally {
-    analyzingRoles.value = false;
-  }
-}
-
-function getBoundVoice(targetType: BookTtsVoiceBinding['targetType'], targetKey: string): string {
-  return (
-    bookBindings.value.find((b) => b.targetType === targetType && b.targetKey === targetKey)
-      ?.voiceId || ''
-  );
-}
-
-async function bindRoleVoice(
-  targetType: BookTtsVoiceBinding['targetType'],
-  targetKey: string,
-  voiceId: string,
-) {
-  if (!book.value) return;
-  const existing = bookBindings.value.find(
-    (b) => b.targetType === targetType && b.targetKey === targetKey,
-  );
-  if (!voiceId && existing) {
-    bookBindings.value = await window.legado.deleteTtsVoiceBinding(existing.id);
-    return;
-  }
-  if (!voiceId) return;
-  bookBindings.value = await window.legado.saveTtsVoiceBinding({
-    id: existing?.id || `bind_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    bookUrl: book.value.bookUrl,
-    targetType,
-    targetKey,
-    engine: 'edge',
-    voiceId,
-  });
-  store.toast(`已绑定「${targetKey}」配音`, 'success');
-}
-
-// Local font import
-async function importLocalFont() {
-  const files = await window.legado.pickFiles({
-    title: '选择本地字体文件（TTF / OTF / WOFF2）',
-    filters: [{ name: '字体文件', extensions: ['ttf', 'otf', 'woff2', 'woff'] }],
-  });
-  if (!files.length) return;
-  const filePath = files[0];
-  const rawName = filePath.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || `Font_${Date.now()}`;
-  const current = store.settings.customFonts || [];
-  const next = [...current.filter((f) => f.filePath !== filePath), { name: rawName, filePath }];
-  await store.saveSettings({
-    customFonts: next,
-    fontFamily: `"${rawName}", serif`,
-  });
-  store.toast(`已导入并应用本地字体「${rawName}」`, 'success');
-}
-
-async function runAiPurify() {
-  if (!book.value || !paragraphs.value.length) return;
-  purifying.value = true;
-  try {
-    const res = await window.legado.purifyChapterWithAi(
-      book.value.name,
-      paragraphs.value.map((p) => p.text),
-      JSON.parse(JSON.stringify(store.settings.aiPurify)),
-    );
-    paragraphs.value = res.cleanedParagraphs.map((t, idx) => ({
-      index: idx,
-      text: t,
-      images: [],
-      bubbles: [],
-    }));
-    store.replaceRules = await window.legado.getReplaceRules();
-    store.toast(`AI 净化完成：${res.summary}`, 'success', 3800);
-  } catch (e) {
-    store.toast(`AI 净化失败: ${(e as Error).message}`, 'error');
-  } finally {
-    purifying.value = false;
-  }
-}
-
-async function addQuickBookmark() {
-  if (!book.value) return;
-  const snippet = paragraphs.value[0]?.text.slice(0, 80) || currentChapter.value?.title || '';
-  bookmarks.value = await window.legado.saveBookmark({
-    time: Date.now(),
-    bookName: book.value.name,
-    bookAuthor: book.value.author,
-    bookUrl: book.value.bookUrl,
-    chapterIndex: chapterIndex.value,
-    chapterPos: scrollRef.value?.scrollTop || 0,
-    chapterName: currentChapter.value?.title || `第 ${chapterIndex.value + 1} 章`,
-    bookText: snippet,
-    content: '',
-    style: 1,
-    color: '#0A84FF',
-    isPageBookmark: true,
-  });
-  store.toast('书签已保存', 'success');
-}
-
-async function removeBookmark(time: number) {
-  await window.legado.deleteBookmark(time);
-  if (book.value) bookmarks.value = await window.legado.getBookmarks(book.value.bookUrl);
-}
-
-function illustrationsAt(paraIdx: number) {
-  return illustrations.value.filter((i) => i.paragraphIndex === paraIdx);
-}
-
-async function insertIllustration() {
-  if (!book.value) return;
-  const files = await window.legado.pickFiles({
-    title: '选择要插入当前章节的配图（可多选，自动单/双/三/四宫格排版）',
-    multi: true,
-    filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
-  });
-  if (!files.length) return;
-  const urls = files.map((f) => `file:///${f.replace(/\\/g, '/')}`);
-  const layoutType =
-    urls.length === 1
-      ? 'single'
-      : urls.length === 2
-        ? 'double'
-        : urls.length === 3
-          ? 'triple'
-          : 'quad_grid';
-  illustrations.value = await window.legado.saveIllustration({
-    id: `ill_${Date.now()}`,
-    bookUrl: book.value.bookUrl,
-    chapterIndex: chapterIndex.value,
-    paragraphIndex: paragraphs.value.length > 0 ? 0 : -1,
-    anchorType: paragraphs.value.length > 0 ? 'between_paragraphs' : 'chapter_end',
-    layoutType,
-    images: urls,
-    note: `${currentChapter.value?.title || ''} 配图`,
-    createdAt: Date.now(),
-  });
-  store.toast(`已插入 ${urls.length} 张多媒体配图`, 'success');
-}
-
-async function removeIllustration(id: string) {
-  await window.legado.deleteIllustration(id);
-  if (book.value) {
-    illustrations.value = await window.legado.getIllustrations(book.value.bookUrl, chapterIndex.value);
-  }
-}
-
-function toggleTts() {
-  if (tts.playing.value) tts.stop();
-  else tts.start(0);
-}
-
-function adjustAutoSpeed(delta: number) {
-  const next = Math.max(1, Math.min(100, store.settings.autoReadSpeed + delta));
-  store.saveSettings({ autoReadSpeed: next });
-}
-
-async function openChangeSource() {
-  if (!book.value) return;
-  changeSourceOpen.value = true;
-  searchingSources.value = true;
-  try {
-    const res = await window.legado.searchBooks(book.value.name);
-    const flat: SearchResultBook[] = [];
-    for (const r of res) {
-      if (r.origins?.length) flat.push(...r.origins);
-      else flat.push(r);
-    }
-    sourceCandidates.value = flat.filter((c) => c.origin !== book.value?.origin);
-  } finally {
-    searchingSources.value = false;
-  }
-}
-
-async function applyChangeSource(cand: SearchResultBook) {
-  if (!book.value) return;
-  const oldIdx = chapterIndex.value;
-  await window.legado.saveBook({
-    ...book.value,
-    bookUrl: cand.bookUrl,
-    tocUrl: cand.tocUrl || '',
-    origin: cand.origin,
-    originName: cand.originName,
-    durChapterIndex: oldIdx,
-  });
-  await store.reloadBooks();
-  store.activeBookUrl = cand.bookUrl;
-  changeSourceOpen.value = false;
-  await initReader();
-  store.toast(`已切换书源为「${cand.originName}」`, 'success');
+  store.creationCards = await window.legado.getCreationCards();
+  selectionMenu.visible = false;
+  store.toast('已发送到 AI 创作中心「选文区」', 'success');
 }
 
 async function syncProgressCloud() {
   if (!book.value) return;
   try {
     await window.legado.syncBookProgressToWebDav(book.value.bookUrl);
-    store.toast('已上传当前阅读进度至 WebDAV（兼容手机端阅读C）', 'success');
+    store.toast('已覆盖上传阅读进度至 WebDAV', 'success');
   } catch (e) {
-    store.toast((e as Error).message, 'error');
+    store.toast(`同步失败: ${(e as Error).message}`, 'error');
+  }
+}
+
+async function pullProgressCloud() {
+  if (!book.value) return;
+  try {
+    const res = await window.legado.pullBookProgressFromWebDav(book.value.bookUrl);
+    if (res.found && typeof res.durChapterIndex === 'number') {
+      await loadChapter(res.durChapterIndex);
+      store.toast(`已拉取云端进度：第 ${res.durChapterIndex + 1} 章`, 'success');
+    } else {
+      store.toast('云端暂无本书进度记录');
+    }
+  } catch (e) {
+    store.toast(`拉取失败: ${(e as Error).message}`, 'error');
   }
 }
 
 function exitReader() {
   autoRead.stop();
   tts.stop();
-  flushReadTime();
   store.closeSubPage();
 }
 
-function flushReadTime() {
-  if (!book.value) return;
-  const delta = Date.now() - readStartTs;
-  readStartTs = Date.now();
-  if (delta > 3000) {
-    window.legado.addReadTime(book.value.name, book.value.author, delta, 0, 0);
-  }
-}
-
 function onKeyDown(ev: KeyboardEvent) {
-  if (ev.ctrlKey && (ev.key === 'f' || ev.key === 'F')) {
-    ev.preventDefault();
-    activeDrawer.value = 'find';
-    return;
-  }
   if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
   if (ev.key === 'Escape') {
-    if (activeDrawer.value) activeDrawer.value = null;
+    if (lightboxSrc.value) lightboxSrc.value = '';
+    else if (activeSheet.value) activeSheet.value = null;
     else exitReader();
-  } else if (ev.key === 'ArrowLeft') turnPage(-1);
-  else if (ev.key === 'ArrowRight') turnPage(1);
-  else if (ev.key === 'r' || ev.key === 'R') autoRead.toggle();
-  else if (ev.key === 'm' || ev.key === 'M') store.toggleMiniMode();
-  else if (ev.key === '[') adjustAutoSpeed(-4);
-  else if (ev.key === ']') adjustAutoSpeed(4);
-  else if (ev.key === 't' || ev.key === 'T') openDrawer('toc');
-  else if (ev.key === 'b' || ev.key === 'B') addQuickBookmark();
-  else if (ev.key === 'd' || ev.key === 'D') {
-    const isDark = readerTheme.value.isDark;
-    store.saveSettings({ readerThemeId: isDark ? 'warm-paper' : 'night-slate' });
-  } else if (ev.key === ' ') {
+  } else if (ev.key === 'ArrowRight' || ev.key === ' ' || ev.key === 'PageDown') {
     ev.preventDefault();
-    if (autoRead.active.value) autoRead.togglePause();
-    else if (tts.playing.value) tts.togglePause();
-    else if (store.settings.pageMode !== 'scroll') turnPage(1);
-    else scrollRef.value?.scrollBy({ top: Math.round((scrollRef.value.clientHeight || 600) * 0.85), behavior: 'smooth' });
+    void turnPage(1);
+  } else if (ev.key === 'ArrowLeft' || ev.key === 'PageUp') {
+    ev.preventDefault();
+    void turnPage(-1);
+  } else if (ev.key === 't' || ev.key === 'T') {
+    openTocSheet('toc');
+  } else if (ev.key === 'r' || ev.key === 'R') {
+    onToggleAutoRead();
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
+    ev.preventDefault();
+    activeSheet.value = 'find';
   }
 }
 
+let readStartTs = Date.now();
+let readTrackTimer: ReturnType<typeof setInterval> | null = null;
+let clockTimer: ReturnType<typeof setInterval> | null = null;
+let offAiChunk: (() => void) | null = null;
+
 onMounted(() => {
-  initReader();
+  updateClock();
+  clockTimer = setInterval(updateClock, 15000);
+  void initReader();
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('resize', recalcPagination);
-  readTrackTimer = setInterval(flushReadTime, 30_000);
+  readStartTs = Date.now();
+  readTrackTimer = setInterval(() => {
+    if (!book.value) return;
+    const now = Date.now();
+    const delta = now - readStartTs;
+    readStartTs = now;
+    if (delta > 3000) void window.legado.addReadTime(book.value.name, book.value.author, delta, 0, 0);
+  }, 20000);
   offAiChunk = window.legado.onAiStreamChunk((ev) => {
-    if (ev.sessionId !== floatingAiSessionId.value) return;
     const sess = floatingAiSession.value;
-    if (!sess) return;
+    if (!sess || sess.id !== ev.sessionId) return;
     const last = sess.messages[sess.messages.length - 1];
     if (last && last.role === 'assistant') {
       last.content = ev.content;
@@ -1596,81 +1821,114 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown);
   window.removeEventListener('resize', recalcPagination);
   if (readTrackTimer) clearInterval(readTrackTimer);
+  if (clockTimer) clearInterval(clockTimer);
   offAiChunk?.();
-  flushReadTime();
+  if (book.value) {
+    const delta = Date.now() - readStartTs;
+    if (delta > 2000) void window.legado.addReadTime(book.value.name, book.value.author, delta, 0, 0);
+  }
+  autoRead.stop();
+  tts.stop();
 });
 </script>
 
 <style scoped>
 .reader-root {
   position: relative;
+  width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transition: background 0.2s ease, color 0.2s ease;
+  user-select: text;
 }
 
-.rd-topbar {
+.rd-bg-img {
   position: absolute;
-  top: 10px;
-  left: 16px;
-  right: 16px;
-  padding: 8px 12px;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.rd-brightness-veil {
+  position: fixed;
+  inset: 38px 0 0 0;
+  background: #000000;
+  pointer-events: none;
+  z-index: 55;
+}
+
+.auto-scan-line {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--rd-accent);
+  box-shadow: 0 0 8px var(--rd-accent);
+  z-index: 50;
+  pointer-events: none;
+}
+
+.rd-page-header,
+.rd-page-footer {
+  position: relative;
+  z-index: 2;
+  height: 30px;
+  padding: 0 28px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  z-index: 30;
-  transition: transform 0.2s ease, opacity 0.2s ease;
+  font-size: 12px;
+  color: var(--rd-sub);
+  user-select: none;
+  flex-shrink: 0;
 }
 
-.rd-topbar.hidden {
-  transform: translateY(-130%);
-  opacity: 0;
-  pointer-events: none;
+.ph-left,
+.pf-left {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 72%;
 }
 
-.tb-l,
-.tb-r {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.rd-book-name {
-  font-size: 13.5px;
-  font-weight: 700;
-}
-
-.rd-ch-name {
-  font-size: 11.5px;
-  color: var(--lc-text-muted);
-}
-
-.cover-scan-line {
+.page-bookmark-ribbon {
   position: absolute;
-  left: 0;
-  right: 0;
-  height: 3px;
+  top: 0;
+  right: 26px;
+  width: 18px;
+  height: 28px;
+  border: none;
+  background: rgba(128, 128, 128, 0.22);
+  cursor: pointer;
+  z-index: 15;
+  transition: background 0.16s ease, height 0.16s ease;
+}
+
+.page-bookmark-ribbon.style-notched {
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
+}
+
+.page-bookmark-ribbon.style-pointed {
+  clip-path: polygon(0 0, 100% 0, 100% 74%, 50% 100%, 0 74%);
+}
+
+.page-bookmark-ribbon.marked {
   background: var(--rd-accent);
-  box-shadow: 0 0 12px var(--rd-accent);
-  z-index: 25;
-  pointer-events: none;
+  height: 34px;
 }
 
 .audio-bar {
-  position: absolute;
-  top: 66px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 28;
+  position: relative;
+  z-index: 10;
+  margin: 6px auto;
   padding: 6px 14px;
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .audio-el {
@@ -1678,30 +1936,35 @@ onBeforeUnmount(() => {
 }
 
 .rd-viewport {
+  position: relative;
+  z-index: 1;
   flex: 1;
-  user-select: text;
+  min-height: 0;
+  width: 100%;
 }
 
 .rd-viewport.mode-scroll {
-  padding: 72px 24px 120px;
+  overflow-y: auto;
 }
 
 .rd-viewport.mode-paged {
   overflow: hidden;
-  padding: 64px 48px 50px;
+  padding: 0 24px;
 }
 
 .rd-viewport.mode-paged .rd-article {
   height: 100%;
-  column-fill: auto;
   column-count: 1;
+  column-width: calc(100vw - 48px);
   column-gap: 48px;
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  column-fill: auto;
 }
 
 .rd-viewport.mode-double .rd-article {
   column-count: 2;
-  column-rule: 1px solid color-mix(in srgb, var(--rd-sub) 18%, transparent);
+  column-width: auto;
+  column-gap: 56px;
+  column-rule: 1px solid rgba(128, 128, 128, 0.16);
 }
 
 .rd-article {
@@ -1709,10 +1972,10 @@ onBeforeUnmount(() => {
 }
 
 .rd-title {
-  margin: 0 0 24px;
-  font-size: 1.42em;
-  font-weight: 800;
-  line-height: 1.35;
+  margin: 0 0 22px;
+  font-size: 1.38em;
+  font-weight: 700;
+  line-height: 1.4;
 }
 
 .rd-loading,
@@ -1723,90 +1986,77 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
+}
+
+.rd-error-actions {
+  display: flex;
+  gap: 10px;
 }
 
 .rd-para-wrap {
-  border-radius: 8px;
-  padding: 2px 6px;
+  border-radius: 6px;
   transition: background 0.2s ease;
-  break-inside: avoid-column;
 }
 
 .rd-para-wrap.tts-active {
   background: color-mix(in srgb, var(--rd-accent) 16%, transparent);
+  padding: 2px 6px;
 }
 
 .rd-para-wrap.find-flash {
-  background: rgba(245, 158, 11, 0.28);
+  background: rgba(250, 204, 21, 0.28);
+  padding: 2px 6px;
 }
 
 .rd-para {
   margin: 0;
-  text-align: justify;
   word-break: break-word;
-}
-
-.rd-para.indent {
-  text-indent: 2em;
-}
-
-.review-bubble-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  margin-left: 8px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--rd-sub) 38%, transparent);
-  background: transparent;
-  color: var(--rd-sub);
-  font-size: 11px;
-  vertical-align: middle;
-  text-indent: 0;
-  cursor: pointer;
-  opacity: 0.8;
-  transition: all 0.14s ease;
-}
-
-.is-dark-paper.bubble-invert .review-bubble-btn {
-  border-color: rgba(255, 255, 255, 0.42);
-  color: rgba(255, 255, 255, 0.86);
-}
-
-.review-bubble-btn.zero {
-  opacity: 0.26;
-}
-
-.rd-para-wrap:hover .review-bubble-btn.zero,
-.review-bubble-btn:hover {
-  opacity: 1;
-  border-color: var(--rd-accent);
-  color: var(--rd-accent);
-}
-
-.paged-footer {
-  height: 40px;
-  padding: 0 24px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--rd-sub);
-  border-top: 1px solid color-mix(in srgb, var(--rd-sub) 16%, transparent);
 }
 
 .rd-img-group {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin: 12px 0;
 }
 
 .rd-content-img {
   max-width: 100%;
+  max-height: 76vh;
   border-radius: 8px;
+  cursor: zoom-in;
+}
+
+.review-bubble-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--rd-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--rd-accent) 12%, transparent);
+  color: var(--rd-accent);
+  font-size: 11px;
+  vertical-align: middle;
+  cursor: pointer;
+  user-select: none;
+}
+
+.review-bubble-btn.zero {
+  opacity: 0.35;
+}
+
+.review-bubble-btn:hover {
+  opacity: 1;
+}
+
+.is-dark-paper.bubble-invert .review-bubble-btn {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f4f7fb;
+  border-color: rgba(255, 255, 255, 0.28);
 }
 
 .rd-ill-card {
@@ -1818,19 +2068,23 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.rd-ill-card.layout-double,
-.rd-ill-card.layout-quad_grid {
+.rd-ill-card.layout-double {
   grid-template-columns: 1fr 1fr;
 }
 
 .rd-ill-card.layout-triple {
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.rd-ill-card.layout-quad_grid {
+  grid-template-columns: 1fr 1fr;
 }
 
 .rd-ill-img {
   width: 100%;
   border-radius: 8px;
   object-fit: cover;
+  cursor: zoom-in;
 }
 
 .rd-ill-foot {
@@ -1843,32 +2097,32 @@ onBeforeUnmount(() => {
 }
 
 .rd-chapter-nav {
-  margin-top: 42px;
+  margin-top: 40px;
   padding-top: 20px;
-  border-top: 1px solid color-mix(in srgb, var(--rd-sub) 25%, transparent);
+  border-top: 1px solid rgba(128, 128, 128, 0.18);
   display: flex;
-  justify-content: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .sel-menu {
   position: fixed;
   z-index: 80;
+  padding: 4px 8px;
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 4px 6px;
+  user-select: none;
 }
 
 .sm-btn {
   border: none;
   background: transparent;
   color: var(--lc-text);
-  padding: 5px 10px;
-  border-radius: 999px;
   font-size: 12.5px;
   font-weight: 600;
+  padding: 6px 10px;
+  border-radius: 999px;
   cursor: pointer;
 }
 
@@ -1880,187 +2134,159 @@ onBeforeUnmount(() => {
   color: var(--lc-accent);
 }
 
-.float-bar {
+.tts-mini-pill {
   position: fixed;
-  left: 50%;
-  bottom: 16px;
-  transform: translateX(-50%);
-  z-index: 40;
-  padding: 6px 14px;
+  right: 22px;
+  bottom: 44px;
+  z-index: 55;
+  padding: 5px 8px 5px 5px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.tm-cover {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--lc-accent-soft);
+  color: var(--lc-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tm-cover.spinning {
+  animation: spinCover 14s linear infinite;
+}
+
+.tm-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.tm-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--lc-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.tm-btn:hover {
+  background: var(--lc-accent-soft);
 }
 
 .rd-drawer {
   position: fixed;
-  top: 52px;
-  right: 16px;
-  bottom: 16px;
-  width: 368px;
-  z-index: 50;
+  top: 46px;
+  right: 12px;
+  bottom: 12px;
+  width: min(420px, 90vw);
+  z-index: 70;
   display: flex;
   flex-direction: column;
-  padding: 14px;
+  overflow: hidden;
   color: var(--lc-text);
 }
 
-.rd-drawer.wide {
-  width: 440px;
-}
-
-.drawer-head {
+.dr-head {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--lc-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
 }
 
-.drawer-head h3 {
+.dr-head h3 {
   margin: 0;
   font-size: 15px;
 }
 
-.dh-ops {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.drawer-body {
+.dr-body {
   flex: 1;
-  min-height: 0;
-}
-
-.ai-float-body {
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.ai-float-msgs {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.fai-msg {
-  padding: 9px 12px;
-  border-radius: 12px;
-  font-size: 13px;
-  line-height: 1.6;
-  user-select: text;
-}
-
-.fai-msg.user {
-  align-self: flex-end;
-  background: var(--lc-accent);
-  color: #fff;
-  max-width: 88%;
-}
-
-.fai-msg.assistant {
-  align-self: flex-start;
-  background: rgba(var(--lc-surface-rgb), 0.78);
-  border: 1px solid var(--lc-border);
-  max-width: 94%;
-}
-
-.fai-think {
-  margin-bottom: 6px;
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: var(--lc-accent-soft);
-  font-size: 11.5px;
-}
-
-.fai-think pre {
-  margin: 4px 0 0;
-  white-space: pre-wrap;
-  font-family: inherit;
-}
-
-.fai-text {
-  white-space: pre-wrap;
-}
-
-.fai-input-row {
-  display: flex;
-  gap: 8px;
-  align-items: flex-end;
-}
-
-.toc-tools {
+.find-bar {
   display: flex;
   gap: 6px;
-  margin-bottom: 10px;
 }
 
-.toc-item {
-  width: 100%;
-  border: none;
-  background: transparent;
-  color: var(--lc-text);
-  text-align: left;
-  padding: 8px 10px;
-  border-radius: 8px;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.toc-item:hover {
-  background: var(--lc-accent-soft);
-}
-
-.toc-item.active {
-  background: var(--lc-accent);
-  color: #fff;
-  font-weight: 700;
-}
-
-.bm-item {
-  padding: 10px;
-  margin-bottom: 8px;
-  cursor: pointer;
-}
-
-.bm-ch {
-  font-size: 12.5px;
-  font-weight: 700;
-  margin-bottom: 4px;
-}
-
-.bm-text {
+.find-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12.5px;
   color: var(--lc-text-secondary);
 }
 
-.bm-foot {
-  margin-top: 6px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 11px;
+.find-stat {
+  font-size: 12px;
   color: var(--lc-text-muted);
 }
 
+.find-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.find-item {
+  border: 1px solid var(--lc-border);
+  background: rgba(var(--lc-surface-rgb), 0.72);
+  color: var(--lc-text);
+  border-radius: 10px;
+  padding: 9px 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.find-item:hover {
+  border-color: var(--lc-accent);
+}
+
+.fi-ch {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--lc-accent);
+}
+
+.fi-snip {
+  font-size: 12.5px;
+  margin-top: 4px;
+  color: var(--lc-text-secondary);
+}
+
+.rev-tabs {
+  display: flex;
+  gap: 6px;
+}
+
 .rev-quote {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--lc-accent-soft);
   font-size: 12.5px;
   color: var(--lc-text-secondary);
-  padding: 8px 10px;
-  border-left: 3px solid var(--lc-accent);
-  background: var(--lc-accent-soft);
-  border-radius: 6px;
-  margin-bottom: 10px;
 }
 
 .rev-compose {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin-bottom: 12px;
+  align-items: flex-end;
 }
 
 .rev-list {
@@ -2071,93 +2297,122 @@ onBeforeUnmount(() => {
 
 .rev-item {
   padding: 10px;
-  font-size: 12.5px;
+  border-radius: 10px;
+  border: 1px solid var(--lc-border);
 }
 
-.rev-meta {
+.rev-top {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 4px;
+  gap: 8px;
+  font-size: 12.5px;
 }
 
 .rev-time {
   margin-left: auto;
-  font-size: 11px;
   color: var(--lc-text-muted);
+  font-size: 11px;
 }
 
 .rev-content {
-  line-height: 1.55;
-  user-select: text;
-}
-
-.rev-replies-fold {
   margin-top: 6px;
-  font-size: 12px;
-  color: var(--lc-accent);
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .rev-replies {
-  margin-top: 6px;
+  margin-top: 8px;
   padding-left: 10px;
   border-left: 2px solid var(--lc-border);
   display: flex;
   flex-direction: column;
   gap: 4px;
+  font-size: 12px;
+}
+
+.ai-drawer {
+  min-height: 0;
+}
+
+.ai-head-tools {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ai-msgs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-msg {
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.ai-msg.user {
+  background: var(--lc-accent-soft);
+  align-self: flex-end;
+}
+
+.ai-msg.assistant {
+  background: rgba(var(--lc-glass-bar-rgb), 0.45);
+}
+
+.ai-reason {
+  margin-bottom: 6px;
+  font-size: 12px;
   color: var(--lc-text-secondary);
 }
 
-.settings-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+.ai-reason pre {
+  white-space: pre-wrap;
+  margin: 4px 0 0;
 }
 
-.st-label {
-  font-size: 12.5px;
-  font-weight: 700;
-  margin-bottom: 8px;
-}
-
-.chip-row {
+.ai-input-row {
   display: flex;
   gap: 6px;
-  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.lightbox-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(0, 0, 0, 0.88);
+  display: flex;
   align-items: center;
+  justify-content: center;
+  padding: 24px;
 }
 
-.theme-swatches {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.swatch {
-  border: 2px solid transparent;
+.lightbox-img {
+  max-width: 92vw;
+  max-height: 90vh;
   border-radius: 10px;
-  padding: 9px 8px;
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
+  object-fit: contain;
 }
 
-.swatch.active {
-  border-color: var(--lc-accent);
-}
-
-.st-row {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 12.5px;
-}
-
-.st-check {
+.lightbox-close {
+  position: fixed;
+  top: 48px;
+  right: 24px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  justify-content: center;
+  cursor: pointer;
 }
 
 .cs-list {
@@ -2167,20 +2422,34 @@ onBeforeUnmount(() => {
 }
 
 .cs-row {
+  width: 100%;
   padding: 10px 12px;
   text-align: left;
   cursor: pointer;
-  color: var(--lc-text);
 }
 
 .cs-name {
-  font-weight: 700;
   font-size: 13.5px;
+  font-weight: 700;
 }
 
 .cs-sub {
   font-size: 12px;
-  color: var(--lc-text-muted);
+  color: var(--lc-text-secondary);
+  margin-top: 2px;
+}
+
+.eng-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.eng-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
 }
 
 .role-cast-body {
@@ -2189,24 +2458,39 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 
+.role-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.role-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .role-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 0;
+  gap: 12px;
+  padding: 6px 0;
   border-bottom: 1px solid var(--lc-border);
 }
 
 .role-info {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13.5px;
+  gap: 6px;
+  font-size: 13px;
 }
 
-.ir-sub {
-  font-size: 12px;
-  color: var(--lc-text-muted);
+@keyframes spinCover {
+  to {
+    transform: rotate(360deg);
+  }
 }
 </style>

@@ -20,6 +20,7 @@ import type {
   ReplaceRule,
   RssArticle,
   RssSource,
+  SearchResultBook,
   TtsVoiceInfo,
 } from '../../shared/types';
 import type { UpdateStateDto } from '../../shared/ipcApi';
@@ -29,6 +30,7 @@ export type MainTab = 'bookshelf' | 'homepage' | 'discovery' | 'rss' | 'read_rec
 export type SubPage =
   | null
   | 'search'
+  | 'book_info'
   | 'reader'
   | 'sources'
   | 'replace'
@@ -51,7 +53,10 @@ export const useAppStore = defineStore('app', () => {
   const ready = ref(false);
   const activeTab = ref<MainTab>('bookshelf');
   const subPage = ref<SubPage>(null);
+  const previousSubPage = ref<SubPage>(null);
   const activeBookUrl = ref<string | null>(null);
+  const activeBookInfo = ref<Book | SearchResultBook | null>(null);
+  const shelfMultiSelect = ref(false);
   const miniMode = ref(false);
   const commandPaletteOpen = ref(false);
   const searchInitialQuery = ref('');
@@ -289,22 +294,42 @@ export const useAppStore = defineStore('app', () => {
 
   function openReader(bookUrl: string) {
     activeBookUrl.value = bookUrl;
+    previousSubPage.value = subPage.value;
     subPage.value = 'reader';
+  }
+
+  function openBookInfo(bookOrResult: Book | SearchResultBook) {
+    activeBookInfo.value = bookOrResult;
+    previousSubPage.value = subPage.value === 'book_info' ? previousSubPage.value : subPage.value;
+    subPage.value = 'book_info';
   }
 
   function openSearch(query = '') {
     searchInitialQuery.value = query;
+    previousSubPage.value = null;
     subPage.value = 'search';
   }
 
   function openAiCenter(prefill = '', context?: { bookUrl?: string; bookName?: string; chapterTitle?: string }) {
     aiInitialPrefill.value = prefill;
     aiInitialContext.value = context || null;
+    previousSubPage.value = subPage.value;
     subPage.value = 'ai_center';
   }
 
   function closeSubPage() {
+    if (subPage.value === 'book_info' && previousSubPage.value === 'search') {
+      subPage.value = 'search';
+      previousSubPage.value = null;
+      return;
+    }
+    if (subPage.value === 'book_info' && previousSubPage.value === 'reader') {
+      subPage.value = 'reader';
+      previousSubPage.value = null;
+      return;
+    }
     subPage.value = null;
+    previousSubPage.value = null;
   }
 
   function switchTab(tab: MainTab) {
@@ -316,8 +341,11 @@ export const useAppStore = defineStore('app', () => {
     ready,
     activeTab,
     subPage,
+    previousSubPage,
     activeBookUrl,
+    activeBookInfo,
     activeBook,
+    shelfMultiSelect,
     miniMode,
     commandPaletteOpen,
     toggleMiniMode,
@@ -359,6 +387,7 @@ export const useAppStore = defineStore('app', () => {
     reloadSources,
     reloadReadRecords,
     openReader,
+    openBookInfo,
     openSearch,
     openAiCenter,
     closeSubPage,

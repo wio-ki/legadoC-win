@@ -144,6 +144,12 @@ export class LegadoStore {
       ...rawSettings,
       aiPurify: { ...DEFAULT_SETTINGS.aiPurify, ...(rawSettings.aiPurify || {}) },
     };
+    if ((settings.autoReadMode as string) !== 'timed') {
+      settings.autoReadMode = 'scroll';
+    }
+    if (!Number.isFinite(settings.autoReadSpeed) || settings.autoReadSpeed < 1 || settings.autoReadSpeed > 120) {
+      settings.autoReadSpeed = 10;
+    }
 
     const rawGroups = readJsonSafe<BookGroup[]>(this.tablePath('bookGroups'), []);
     const mergedGroups = [...BUILTIN_GROUPS];

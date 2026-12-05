@@ -148,8 +148,21 @@
           </button>
         </div>
 
-        <h4 style="margin: 16px 0 8px">生成画廊 ({{ store.creationResults.length }})</h4>
-        <div class="gallery-grid">
+        <div class="gallery-head">
+          <h4 style="margin: 0">生成画廊 ({{ store.creationResults.length }})</h4>
+          <div class="gal-grid-switch">
+            <button
+              v-for="cols in [1, 2, 4]"
+              :key="cols"
+              class="lc-chip"
+              :class="{ active: galleryCols === cols }"
+              @click="galleryCols = cols"
+            >
+              {{ cols }}宫格
+            </button>
+          </div>
+        </div>
+        <div class="gallery-grid" :style="{ gridTemplateColumns: `repeat(${galleryCols}, minmax(0, 1fr))` }">
           <div v-for="res in store.creationResults" :key="res.id" class="gal-item lc-surface">
             <video v-if="res.mediaKind === 'video'" :src="res.imageUrl" controls class="gal-img" />
             <img v-else :src="res.imageUrl" :alt="res.prompt" class="gal-img" />
@@ -330,6 +343,7 @@ const genSize = ref('1024x1024');
 const genPrompt = ref('');
 const generating = ref(false);
 const generatingVideo = ref(false);
+const galleryCols = ref(2);
 
 const cardDialogOpen = ref(false);
 const cardZone = ref<CreationCardZone>('selectedText');
@@ -793,6 +807,18 @@ async function saveCreationProviders() {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.gallery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 16px 0 10px;
+}
+
+.gal-grid-switch {
+  display: flex;
+  gap: 6px;
 }
 
 .gallery-grid {

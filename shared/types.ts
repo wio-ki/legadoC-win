@@ -670,16 +670,44 @@ export interface AppSettings {
   bookshelfLayout: 'grid' | 'list';
   bookshelfColumns: number; // 0 = auto responsive
 
-  // 阅读排版
+  // 阅读排版与界面设置（1:1 对齐 legadoC ReadBookConfig / ReadStyleDialog / MoreConfigDialog）
   readerThemeId: string;
   fontFamily: string;
+  fontWeight: 'light' | 'normal' | 'bold';
   fontSize: number;
   lineHeight: number;
   letterSpacing: number;
   paragraphSpacing: number;
   paragraphIndent: boolean;
+  paragraphIndentCount: number; // 0-4 全角空格
+  textUnderline: 'none' | 'solid' | 'dashed';
+  textShadow: number; // 0-100
+  readerCustomTextColor: string;
+  readerCustomBgColor: string;
+  readerCustomAccentColor: string;
+  readerBgImage: string;
+  readerBgAlpha: number; // 0-100
+  readerPanelAlpha: number; // 35-100
+  readerPaddingTop: number;
+  readerPaddingBottom: number;
+  readerPaddingLeft: number;
+  readerPaddingRight: number;
   pageWidth: number; // px max-width in reader
   pageMode: 'scroll' | 'paged' | 'double'; // 上下无缝连读 / 单页翻页 / 宽屏双栏翻页
+  pageAnim: 'cover' | 'micro' | 'slide' | 'simulation' | 'scroll' | 'none';
+  doublePageHorizontal: boolean;
+  progressBarBehavior: 'page' | 'chapter';
+  chineseConverter: 'none' | 't2s' | 's2t';
+  readerBrightness: number; // 0-255
+  readerBrightnessAuto: boolean;
+  showBrightnessView: boolean;
+  showReadTitleAddition: boolean;
+  readBarStyleFollowPage: boolean;
+  mouseWheelPage: boolean;
+  pageAnimSpeed: number; // 0-2000ms
+  autoChangeSource: boolean;
+  pageBookmarkStyle: 'pointed' | 'notched';
+  pageBookmarkColor: string;
   showReviewBubbles: boolean;
   reviewBubbleInvert: boolean; // 暗色背景评论气泡反色（对齐阅读C）
   autoDownloadReviews: boolean;
@@ -687,17 +715,22 @@ export interface AppSettings {
   keepScreenOn: boolean;
   customFonts: Array<{ name: string; filePath: string }>;
 
-  // 番茄风自动阅读
-  autoReadMode: 'scroll' | 'cover';
-  autoReadSpeed: number; // 1-100
+  // 发现页模式与布局（1:1 对齐 legadoC ExploreFragment）
+  discoverMode: 'modern' | 'classic';
+  discoverLayout: 'list' | 'grid2' | 'grid3';
+
+  // 自动阅读（1:1 对齐 legadoC AutoReadDialog / AutoPager）
+  autoReadMode: 'scroll' | 'timed';
+  autoReadSpeed: number; // 1-120 秒/页
   autoReadPauseOnWheel: boolean;
   autoReadResumeDelayMs: number;
 
-  // 听书 TTS
+  // 听书 TTS（1:1 对齐 legadoC ReadAloudDialog）
   ttsEngine: TtsEngineKind;
   ttsVoiceId: string;
   ttsHttpId?: number;
-  ttsRate: number; // 0.5 - 2.5
+  ttsRate: number; // 0.5 - 5.0
+  ttsFollowSystemRate: boolean;
   ttsVolume: number; // 0 - 1
   ttsMultiRoleEnabled: boolean;
   ttsDiskCacheEnabled: boolean;

@@ -19,6 +19,7 @@ export interface TtsPlayerOptions {
 export function useTtsPlayer(opts: TtsPlayerOptions) {
   const playing = ref(false);
   const paused = ref(false);
+  const loading = ref(false);
   const currentIndex = ref(-1);
   const currentSpeaker = ref('');
   const remainingTimerSec = ref(0);
@@ -43,6 +44,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     sessionToken++;
     playing.value = false;
     paused.value = false;
+    loading.value = false;
     currentIndex.value = -1;
     currentSpeaker.value = '';
     stopAudio();
@@ -77,9 +79,9 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     const token = sessionToken;
     playing.value = true;
     paused.value = false;
+    loading.value = true;
     window.legado.setKeepScreenOn(true);
 
-    // Prepare multi-role storyboard if enabled
     if (opts.getMultiRoleEnabled()) {
       try {
         storyboard = await window.legado.analyzeStoryboard(paragraphs);
@@ -146,7 +148,9 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     if (token !== sessionToken) return;
 
     try {
+      loading.value = true;
       if (engine === 'system') {
+        loading.value = false;
         await speakWithWebSpeech(text, rate, opts.getVolume(), token);
       } else {
         const res = await window.legado.synthesizeTts({
@@ -158,14 +162,15 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
           httpTtsId: opts.getHttpTtsId(),
         });
         if (token !== sessionToken) return;
+        loading.value = false;
         await playBase64Audio(res.audioBase64, res.mimeType, opts.getVolume(), token);
       }
       if (token === sessionToken && playing.value) {
         await playFrom(idx + 1, token);
       }
     } catch (e) {
+      loading.value = false;
       if (token !== sessionToken) return;
-      // Graceful fallback to Windows system speech if Edge/HTTP TTS fails offline
       try {
         await speakWithWebSpeech(text, rate, opts.getVolume(), token);
         if (token === sessionToken && playing.value) {
@@ -201,7 +206,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
       window.speechSynthesis.cancel();
       const utt = new SpeechSynthesisUtterance(text);
       utt.lang = 'zh-CN';
-      utt.rate = Math.max(0.5, Math.min(2.5, rate));
+      utt.rate = Math.max(0.5, Math.min(5.0, rate));
       utt.volume = Math.max(0, Math.min(1, volume));
       utt.onend = () => resolve();
       utt.onerror = () => {
@@ -227,7 +232,14 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
   function jumpParagraph(delta: number) {
     if (!playing.value) return;
     const next = Math.max(0, currentIndex.value + delta);
-    start(next);
+    void start(next);
+  }
+
+  function jumpTo(index: number) {
+    const paragraphs = opts.getParagraphs();
+    if (!paragraphs.length) return;
+    const clamped = Math.max(0, Math.min(paragraphs.length - 1, index));
+    void start(clamped);
   }
 
   onBeforeUnmount(() => {
@@ -237,6 +249,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
   return {
     playing,
     paused,
+    loading,
     currentIndex,
     currentSpeaker,
     remainingTimerSec,
@@ -244,6 +257,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     stop,
     togglePause,
     jumpParagraph,
+    jumpTo,
     setSleepTimer,
   };
 }
