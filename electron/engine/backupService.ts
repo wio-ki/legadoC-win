@@ -149,19 +149,31 @@ export class BackupSyncService {
 
   async webdavListBackups(): Promise<string[]> {
     const base = this.webdavBase();
+    const parseZipHrefs = (xml: string) =>
+      Array.from(xml.matchAll(/<(?:[a-zA-Z0-9_-]+:)?href[^>]*>([^<]+)<\/(?:[a-zA-Z0-9_-]+:)?href>/gi))
+        .map((m) => decodeURIComponent(m[1].trim()))
+        .filter((href) => /\.zip$/i.test(href))
+        .map((href) => href.replace(/\/+$/, '').split('/').pop() || href)
+        .sort()
+        .reverse();
+
     const res = await fetch(`${base}/`, {
       method: 'PROPFIND',
-      headers: { ...this.webdavHeaders(), Depth: '1' },
+      headers: {
+        ...this.webdavHeaders(),
+        Depth: '1',
+        'Content-Type': 'application/xml; charset=utf-8',
+      },
+      body: '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:getlastmodified/><d:getcontentlength/></d:prop></d:propfind>',
     });
-    if (!res.ok) throw new Error(`WebDAV 列目录失败: HTTP ${res.status}`);
+    if (res.status === 404) {
+      return [];
+    }
+    if (!res.ok && res.status !== 207) {
+      throw new Error(`WebDAV 列目录失败: HTTP ${res.status}（请检查服务器地址、账号、密码和子目录）`);
+    }
     const xml = await res.text();
-    const matches = Array.from(xml.matchAll(/<[^:>]*href[^>]*>([^<]+)<\/[^:>]*href>/gi))
-      .map((m) => decodeURIComponent(m[1]))
-      .filter((href) => /\.zip$/i.test(href))
-      .map((href) => href.split('/').pop() || href)
-      .sort()
-      .reverse();
-    return Array.from(new Set(matches));
+    return Array.from(new Set(parseZipHrefs(xml)));
   }
 
   async webdavRestoreBackup(fileName: string): Promise<{ summary: string }> {

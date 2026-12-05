@@ -1,69 +1,179 @@
 <template>
   <div class="my-page lc-scroll">
-    <!-- 顶部品牌与快捷状态卡 -->
-    <section class="my-hero lc-surface">
-      <div class="hero-left">
-        <img src="/icon.png" alt="阅读C" class="hero-logo" />
-        <div>
-          <h2 class="hero-title">阅读C · Windows 桌面版</h2>
-          <p class="hero-sub">
-            v{{ store.appInfo.version }} · 书架 {{ store.books.length }} 本 · 书源
-            {{ store.bookSources.length }} 个 · 净化规则 {{ store.replaceRules.length }} 条
-          </p>
-        </div>
+    <div class="my-container">
+      <!-- 1:1 复刻原版阅读C MyFragment 顶部搜索栏 -->
+      <div class="my-search-bar lc-surface">
+        <Search :size="16" class="ms-icon" />
+        <input
+          v-model="searchQuery"
+          class="ms-input"
+          placeholder="搜索设置项（如：书源、WebDAV、恢复、AI、听书、更新、主题）..."
+        />
+        <button v-if="searchQuery" class="lc-btn sm ghost" @click="searchQuery = ''">清除</button>
       </div>
-      <div class="hero-actions">
-        <button class="lc-btn primary" @click="store.openAiCenter()">
-          <Bot :size="16" />
-          <span>AI 伴读 & 创作工坊</span>
-        </button>
-        <button class="lc-btn" @click="store.subPage = 'updater'">
-          <RefreshCw :size="15" />
-          <span>软件更新</span>
-        </button>
-      </div>
-    </section>
 
-    <!-- 模块化功能入口网格（对齐阅读C「我的」页分组架构） -->
-    <div class="my-grid">
-      <button
-        v-for="item in menuItems"
-        :key="item.page"
-        class="my-card lc-surface"
-        @click="store.subPage = item.page"
-      >
-        <div class="mc-icon" :style="{ background: item.bg, color: item.fg }">
-          <component :is="item.icon" :size="20" />
-        </div>
-        <div class="mc-text">
-          <div class="mc-title">{{ item.title }}</div>
-          <div class="mc-desc">{{ item.desc }}</div>
-        </div>
-        <ChevronRight :size="16" class="mc-arrow" />
-      </button>
-    </div>
+      <!-- 原版阅读C 5 大 PreferenceCategory 分组（严格对照 pref_main.xml） -->
+      <section v-if="showGroup('content')" class="pref-cat lc-surface">
+        <div class="cat-title">内容管理</div>
+        <button v-if="matchItem('书源管理 导入 编辑 登录 调试')" class="pref-item" @click="store.subPage = 'sources'">
+          <div class="pi-left">
+            <strong>书源管理</strong>
+            <span>新建、导入、登录与调试阅读 3.0 / 阅读C 书源（当前 {{ store.bookSources.length }} 个）</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+        <button v-if="matchItem('订阅源管理 RSS 订阅')" class="pref-item" @click="store.switchTab('rss')">
+          <div class="pi-left">
+            <strong>订阅源管理</strong>
+            <span>管理 RSS / Atom 订阅源与收藏文章（当前 {{ store.rssSources.length }} 个）</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+        <button v-if="matchItem('替换净化 规则 去广告')" class="pref-item" @click="store.subPage = 'replace'">
+          <div class="pi-left">
+            <strong>替换净化</strong>
+            <span>正文替换净化规则与 AI 净化规则（当前 {{ store.replaceRules.length }} 条）</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+        <button v-if="matchItem('高亮规则 对白 标注 预设')" class="pref-item" @click="store.subPage = 'highlights'">
+          <div class="pi-left">
+            <strong>高亮规则</strong>
+            <span>正文关键词/正则高亮（支持一键导入 11 条阅读 NG/Max 预设）</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+      </section>
 
-    <!-- Windows 桌面快捷偏好 -->
-    <section class="desktop-prefs lc-surface">
-      <h3 class="sec-h">Windows 桌面增强</h3>
-      <div class="pref-grid">
-        <label class="pref-row">
-          <div>
-            <div class="pr-title">全局老板键</div>
-            <div class="pr-desc">随时一键隐藏 / 恢复窗口（默认 Ctrl+Shift+H）</div>
+      <section v-if="showGroup('appearance')" class="pref-cat lc-surface">
+        <div class="cat-title">外观与 AI</div>
+        <div v-if="matchItem('主题模式 日间 夜间 墨水屏 跟随系统')" class="pref-item static">
+          <div class="pi-left">
+            <strong>主题模式</strong>
+            <span>切换跟随系统 / 日间 / 夜间 / 墨水屏 E-Ink</span>
+          </div>
+          <select
+            :value="store.settings.themeMode"
+            class="lc-select"
+            style="width: 148px"
+            @change="store.saveSettings({ themeMode: ($event.target as HTMLSelectElement).value as ThemeMode })"
+          >
+            <option value="auto">跟随系统</option>
+            <option value="light">日间模式</option>
+            <option value="dark">夜间模式</option>
+            <option value="eink">墨水屏</option>
+          </select>
+        </div>
+        <button v-if="matchItem('主题设置 壁纸 液态玻璃 透明度 圆角')" class="pref-item" @click="store.subPage = 'theme'">
+          <div class="pi-left">
+            <strong>主题设置</strong>
+            <span>官方日夜壁纸、液态玻璃/磨砂材质、透明度与圆角调校</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+        <button v-if="matchItem('AI 设置 伴读 创作 生图 视频 净化 供应商')" class="pref-item" @click="store.subPage = 'ai_center'">
+          <div class="pi-left">
+            <strong>AI 设置与工坊</strong>
+            <span>AI 伴读对话、章节净化、AI 创作素材卡片、生图/视频与模型供应商</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+      </section>
+
+      <section v-if="showGroup('update')" class="pref-cat lc-surface">
+        <div class="cat-title">检查更新</div>
+        <label v-if="matchItem('启动自动检查更新')" class="pref-item static">
+          <div class="pi-left">
+            <strong>启动时自动检查更新</strong>
+            <span>每次启动自动检测 wio-ki/legadoC-win 新版本</span>
+          </div>
+          <input
+            type="checkbox"
+            :checked="store.settings.updateAutoCheck"
+            @change="store.saveSettings({ updateAutoCheck: ($event.target as HTMLInputElement).checked })"
+          />
+        </label>
+        <button v-if="matchItem('立即检查更新 自动更新 加速镜像 下载')" class="pref-item" @click="store.subPage = 'updater'">
+          <div class="pi-left">
+            <strong>立即检查更新（当前 v{{ store.appInfo.version }}）</strong>
+            <span>软件内直接下载并一键重启安装，支持配置 GitHub 下载加速镜像</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+      </section>
+
+      <section v-if="showGroup('sync')" class="pref-cat lc-surface">
+        <div class="cat-title">备份与同步</div>
+        <button v-if="matchItem('备份与恢复 WebDAV 备份 恢复 同步 进度 手机')" class="pref-item" @click="store.subPage = 'backup'">
+          <div class="pi-left">
+            <strong>备份与恢复</strong>
+            <span>WebDAV 云备份、WebDAV 恢复、阅读进度同步与本地备份导入/导出</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+        <button v-if="matchItem('缓存管理 正文 评论 快照 TTS 音频')" class="pref-item" @click="store.subPage = 'cache'">
+          <div class="pi-left">
+            <strong>缓存管理</strong>
+            <span>正文批量缓存、段评快照缓存与 TTS 音频本地磁盘缓存</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+        <label v-if="matchItem('Web 服务 局域网 同步 手机')" class="pref-item static">
+          <div class="pi-left">
+            <strong>Web 服务</strong>
+            <span>
+              {{
+                webStatus.running
+                  ? `运行中：${webStatus.urls.join('  |  ')}`
+                  : '开启后可与手机端阅读C 局域网互传书架与书源'
+              }}
+            </span>
+          </div>
+          <input type="checkbox" :checked="webStatus.running" @change="toggleWebService" />
+        </label>
+      </section>
+
+      <section v-if="showGroup('tools')" class="pref-cat lc-surface">
+        <div class="cat-title">其他与工具</div>
+        <button v-if="matchItem('朗读设置 听书 TTS 引擎 HTTP 多角色')" class="pref-item" @click="store.subPage = 'tts'">
+          <div class="pi-left">
+            <strong>朗读设置（听书 TTS）</strong>
+            <span>微软 Edge 神经语音、自定义 HTTP TTS、OpenAI TTS 与 AI 多角色朗读</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+        <button v-if="matchItem('阅读记录 统计 时长')" class="pref-item" @click="store.switchTab('read_record')">
+          <div class="pi-left">
+            <strong>阅读记录</strong>
+            <span>累计阅读时长、近 14 天趋势与单书明细</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+        <button v-if="matchItem('日志 诊断 报错')" class="pref-item" @click="store.subPage = 'logs'">
+          <div class="pi-left">
+            <strong>运行日志</strong>
+            <span>查看书源登录/解析、WebDAV 与自动更新实时日志</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+
+        <!-- 桌面端专属适配项收拢在同一设置体系内 -->
+        <div v-if="matchItem('老板键 快捷键 隐藏')" class="pref-item static">
+          <div class="pi-left">
+            <strong>全局老板键</strong>
+            <span>任意界面一键隐藏 / 恢复窗口</span>
           </div>
           <input
             :value="store.settings.bossKey"
             class="lc-input"
-            style="width: 210px"
+            style="width: 196px"
             @change="store.saveSettings({ bossKey: ($event.target as HTMLInputElement).value })"
           />
-        </label>
-
-        <label class="pref-row">
-          <div>
-            <div class="pr-title">摸鱼窗口透明度 ({{ Math.round(store.settings.windowOpacity * 100) }}%)</div>
-            <div class="pr-desc">实时调节整个阅读C 窗口的半透明程度</div>
+        </div>
+        <div v-if="matchItem('窗口透明度 摸鱼')" class="pref-item static">
+          <div class="pi-left">
+            <strong>窗口透明度 ({{ Math.round(store.settings.windowOpacity * 100) }}%)</strong>
+            <span>桌面摸鱼半透明调节</span>
           </div>
           <input
             type="range"
@@ -73,24 +183,11 @@
             :value="store.settings.windowOpacity"
             @input="onOpacityChange(Number(($event.target as HTMLInputElement).value))"
           />
-        </label>
-
-        <label class="pref-row">
-          <div>
-            <div class="pr-title">关闭窗口时最小化到系统托盘</div>
-            <div class="pr-desc">避免误点关闭中断听书或后台缓存</div>
-          </div>
-          <input
-            type="checkbox"
-            :checked="store.settings.minimizeToTray"
-            @change="store.saveSettings({ minimizeToTray: ($event.target as HTMLInputElement).checked })"
-          />
-        </label>
-
-        <label class="pref-row">
-          <div>
-            <div class="pr-title">导航栏显示配置</div>
-            <div class="pr-desc">自由开关「主页 / 发现 / 订阅 / 统计」标签页</div>
+        </div>
+        <div v-if="matchItem('导航栏 底部栏 侧边栏 显示')" class="pref-item static">
+          <div class="pi-left">
+            <strong>导航栏管理</strong>
+            <span>自定义底部/侧边导航显示页面</span>
           </div>
           <div class="tab-toggles">
             <label class="mini-check">
@@ -98,293 +195,187 @@
                 type="checkbox"
                 :checked="store.settings.showHomepageTab"
                 @change="store.saveSettings({ showHomepageTab: ($event.target as HTMLInputElement).checked })"
-              />
-              主页
+              />主页
             </label>
             <label class="mini-check">
               <input
                 type="checkbox"
                 :checked="store.settings.showDiscoveryTab"
                 @change="store.saveSettings({ showDiscoveryTab: ($event.target as HTMLInputElement).checked })"
-              />
-              发现
+              />发现
             </label>
             <label class="mini-check">
               <input
                 type="checkbox"
                 :checked="store.settings.showRssTab"
                 @change="store.saveSettings({ showRssTab: ($event.target as HTMLInputElement).checked })"
-              />
-              订阅
+              />订阅
             </label>
             <label class="mini-check">
               <input
                 type="checkbox"
                 :checked="store.settings.showReadRecordTab"
                 @change="store.saveSettings({ showReadRecordTab: ($event.target as HTMLInputElement).checked })"
-              />
-              统计
+              />统计
             </label>
           </div>
-        </label>
-      </div>
-    </section>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import {
-  Bot,
-  ChevronRight,
-  CloudUpload,
-  Database,
-  DownloadCloud,
-  FileText,
-  HardDrive,
-  Headphones,
-  Highlighter,
-  Palette,
-  RefreshCw,
-  Wand2,
-} from 'lucide-vue-next';
-import { useAppStore, type SubPage } from '@/stores/appStore';
+import { onMounted, ref } from 'vue';
+import { ChevronRight, Search } from 'lucide-vue-next';
+import { useAppStore } from '@/stores/appStore';
+import type { ThemeMode } from '../../shared/types';
 
 const store = useAppStore();
+const searchQuery = ref('');
+const webStatus = ref<{ running: boolean; port: number; urls: string[] }>({
+  running: false,
+  port: 1122,
+  urls: [],
+});
 
-const menuItems: Array<{
-  page: Exclude<SubPage, null>;
-  title: string;
-  desc: string;
-  icon: unknown;
-  bg: string;
-  fg: string;
-}> = [
-  {
-    page: 'sources',
-    title: '书源管理',
-    desc: '导入阅读3.0/C 书源、登录认证、编辑规则与测试',
-    icon: Database,
-    bg: 'rgba(10, 132, 255, 0.14)',
-    fg: '#0A84FF',
-  },
-  {
-    page: 'replace',
-    title: '替换净化规则',
-    desc: '正则/文本净化、AI 章节净化生成的规则管理',
-    icon: Wand2,
-    bg: 'rgba(168, 85, 247, 0.14)',
-    fg: '#A855F7',
-  },
-  {
-    page: 'highlights',
-    title: '正文高亮规则',
-    desc: '按关键词/正则高亮人物台词、招式或专有名词',
-    icon: Highlighter,
-    bg: 'rgba(245, 158, 11, 0.16)',
-    fg: '#D97706',
-  },
-  {
-    page: 'tts',
-    title: '听书引擎 & 多角色配音',
-    desc: 'Edge 神经语音、自定义 HTTP TTS、AI 角色音色绑定',
-    icon: Headphones,
-    bg: 'rgba(16, 185, 129, 0.15)',
-    fg: '#10B981',
-  },
-  {
-    page: 'ai_center',
-    title: 'AI 伴读 & 创作生图',
-    desc: '流式伴读对话、AI 净化、5 分区素材卡片生图与 Local Dream',
-    icon: Bot,
-    bg: 'rgba(236, 72, 153, 0.14)',
-    fg: '#EC4899',
-  },
-  {
-    page: 'cache',
-    title: '离线缓存管理中心',
-    desc: '正文批量缓存、评论快照下载、TTS 音频磁盘缓存与空间清理',
-    icon: HardDrive,
-    bg: 'rgba(20, 184, 166, 0.14)',
-    fg: '#0D9488',
-  },
-  {
-    page: 'theme',
-    title: '主题与液态玻璃调校',
-    desc: '日夜/墨水屏、官方壁纸、液态玻璃/磨砂/圆角与透明度',
-    icon: Palette,
-    bg: 'rgba(14, 165, 233, 0.14)',
-    fg: '#0EA5E9',
-  },
-  {
-    page: 'backup',
-    title: '备份恢复 / WebDAV / 手机互通',
-    desc: '兼容手机端阅读C ZIP 备份、WebDAV 进度同步、局域网迁移',
-    icon: CloudUpload,
-    bg: 'rgba(59, 130, 246, 0.14)',
-    fg: '#3B82F6',
-  },
-  {
-    page: 'updater',
-    title: '软件内自动更新',
-    desc: '检查 GitHub 新版本、配置下载加速镜像与一键安装',
-    icon: DownloadCloud,
-    bg: 'rgba(34, 197, 94, 0.14)',
-    fg: '#16A34A',
-  },
-  {
-    page: 'logs',
-    title: '运行日志与诊断',
-    desc: '查看书源抓取、AI 请求与自动更新诊断日志',
-    icon: FileText,
-    bg: 'rgba(100, 116, 139, 0.16)',
-    fg: '#64748B',
-  },
-];
+const GROUP_KEYWORDS: Record<string, string> = {
+  content: '书源管理 订阅源管理 RSS 替换净化 高亮规则',
+  appearance: '主题模式 主题设置 壁纸 液态玻璃 AI 设置 伴读 创作 净化',
+  update: '更新 自动检查更新 加速镜像 下载',
+  sync: '备份 恢复 WebDAV 同步 进度 缓存管理 Web 服务 局域网 手机',
+  tools: '朗读 听书 TTS 阅读记录 统计 日志 老板键 透明度 导航栏',
+};
+
+function matchItem(keywords: string): boolean {
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return true;
+  return keywords.toLowerCase().includes(q);
+}
+
+function showGroup(id: string): boolean {
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return true;
+  return (GROUP_KEYWORDS[id] || '').toLowerCase().includes(q);
+}
 
 function onOpacityChange(val: number) {
   window.legado.setWindowOpacity(val);
   store.saveSettings({ windowOpacity: val });
 }
+
+async function toggleWebService() {
+  try {
+    if (webStatus.value.running) {
+      webStatus.value = await window.legado.stopWebServer();
+      store.toast('Web 服务已停止');
+    } else {
+      webStatus.value = await window.legado.startWebServer(store.settings.webServerPort || 1122);
+      store.toast(`Web 服务已启动 (${webStatus.value.urls[0]})`, 'success');
+    }
+  } catch (e) {
+    store.toast((e as Error).message, 'error');
+  }
+}
+
+onMounted(async () => {
+  webStatus.value = await window.legado.getWebServerStatus();
+});
 </script>
 
 <style scoped>
 .my-page {
   height: 100%;
   padding: 16px 20px 92px;
+}
+
+.my-container {
+  max-width: 900px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-}
-
-.my-hero {
-  padding: 18px 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.hero-left {
-  display: flex;
-  align-items: center;
   gap: 14px;
 }
 
-.hero-logo {
-  width: 52px;
-  height: 52px;
-  border-radius: 14px;
-  box-shadow: var(--lc-shadow-sm);
-}
-
-.hero-title {
-  margin: 0 0 4px;
-  font-size: 18px;
-  font-weight: 800;
-}
-
-.hero-sub {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--lc-text-secondary);
-}
-
-.hero-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.my-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px;
-}
-
-.my-card {
-  padding: 14px 16px;
+.my-search-bar {
+  padding: 8px 14px;
   display: flex;
   align-items: center;
+  gap: 10px;
+  border-radius: 999px;
+}
+
+.ms-icon {
+  color: var(--lc-text-muted);
+  flex-shrink: 0;
+}
+
+.ms-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--lc-text);
+  font-size: 13.5px;
+  outline: none;
+}
+
+.pref-cat {
+  padding: 10px 14px 4px;
+  display: flex;
+  flex-direction: column;
+}
+
+.cat-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--lc-accent);
+  padding: 4px 6px 6px;
+}
+
+.pref-item {
+  width: 100%;
+  border: none;
+  border-top: 1px solid var(--lc-border);
+  background: transparent;
+  color: var(--lc-text);
+  padding: 12px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 14px;
   text-align: left;
   cursor: pointer;
-  color: var(--lc-text);
-  transition: transform 0.14s ease, border-color 0.14s ease;
 }
 
-.my-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--lc-accent);
+.pref-item.static {
+  cursor: default;
 }
 
-.mc-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
+.pref-item:not(.static):hover {
+  background: var(--lc-accent-soft);
+  border-radius: 8px;
 }
 
-.mc-text {
-  flex: 1;
+.pi-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   min-width: 0;
 }
 
-.mc-title {
+.pi-left strong {
   font-size: 14px;
-  font-weight: 700;
-  margin-bottom: 3px;
-}
-
-.mc-desc {
-  font-size: 12px;
-  color: var(--lc-text-muted);
-}
-
-.mc-arrow {
-  color: var(--lc-text-muted);
-  flex-shrink: 0;
-}
-
-.desktop-prefs {
-  padding: 16px 18px;
-}
-
-.sec-h {
-  margin: 0 0 12px;
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.pref-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.pref-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--lc-border);
-}
-
-.pref-row:last-child {
-  border-bottom: none;
-}
-
-.pr-title {
-  font-size: 13.5px;
   font-weight: 600;
 }
 
-.pr-desc {
+.pi-left span {
   font-size: 12px;
   color: var(--lc-text-muted);
+}
+
+.pi-arrow {
+  color: var(--lc-text-muted);
+  flex-shrink: 0;
 }
 
 .tab-toggles {

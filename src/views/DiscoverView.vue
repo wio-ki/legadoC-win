@@ -8,29 +8,87 @@
         <span>暂无启用发现的书源</span>
         <button class="lc-btn sm primary" @click="store.subPage = 'sources'">去导入书源</button>
       </div>
-      <button
+      <div
         v-for="src in filteredSources"
         :key="src.bookSourceUrl"
-        class="disc-src-item"
+        class="disc-src-row"
         :class="{ active: selectedSourceUrl === src.bookSourceUrl }"
         @click="selectSource(src.bookSourceUrl)"
       >
-        <span class="src-name">{{ src.bookSourceName }}</span>
-        <span v-if="src.bookSourceGroup" class="src-grp">{{ src.bookSourceGroup }}</span>
-      </button>
+        <div class="src-info">
+          <span class="src-name">{{ src.bookSourceName }}</span>
+          <span v-if="src.bookSourceGroup" class="src-grp">{{ src.bookSourceGroup }}</span>
+        </div>
+        <div class="src-quick-ops">
+          <button
+            v-if="src.loginUrl || src.loginUi"
+            class="mini-op-btn"
+            title="书源登录 / 设置"
+            @click.stop="openSourceLogin(src)"
+          >
+            登录
+          </button>
+          <button class="mini-op-btn" title="刷新发现页" @click.stop="selectSource(src.bookSourceUrl)">
+            刷新
+          </button>
+        </div>
+      </div>
     </aside>
 
     <section class="disc-main lc-surface">
-      <div class="disc-cats">
-        <button
-          v-for="cat in categories"
-          :key="cat.url"
-          class="lc-chip"
-          :class="{ active: selectedCatUrl === cat.url }"
-          @click="selectCategory(cat.url)"
-        >
-          {{ cat.title }}
-        </button>
+      <!-- 交互式发现控件 + 分类按钮区（完全支持光遇聚合等动态 exploreUrl 的 select/text/button/link） -->
+      <div v-if="loadingCats" class="cats-loading">正在解析书源发现页配置...</div>
+      <div v-else-if="categories.length > 0" class="disc-cats-flex">
+        <template v-for="(cat, idx) in categories" :key="`${cat.title}_${idx}`">
+          <!-- 下拉筛选 select -->
+          <label
+            v-if="cat.type === 'select'"
+            class="exp-ctrl"
+            :style="catFlexStyle(cat)"
+          >
+            <span class="exp-ctrl-label">{{ cat.title }}</span>
+            <select
+              :value="exploreForm[cat.title] ?? cat.default ?? cat.chars?.[0] ?? ''"
+              class="lc-select exp-select"
+              @change="onExploreSelectChange(cat, ($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="c in cat.chars || []" :key="c" :value="c">{{ c }}</option>
+            </select>
+          </label>
+
+          <!-- 文本输入 text -->
+          <input
+            v-else-if="cat.type === 'text'"
+            v-model="exploreForm[cat.title]"
+            class="lc-input exp-input"
+            :style="catFlexStyle(cat)"
+            :placeholder="cleanViewName(cat.viewName) || cat.title"
+            @change="cat.action && runExploreAction(cat.action)"
+          />
+
+          <!-- 动作按钮 button -->
+          <button
+            v-else-if="cat.type === 'button'"
+            class="lc-btn sm"
+            :style="catFlexStyle(cat)"
+            @click="cat.action && runExploreAction(cat.action)"
+          >
+            {{ cat.title }}
+          </button>
+
+          <!-- 分组标题（无 url） -->
+          <div v-else-if="!cat.url" class="exp-section-title">{{ cat.title }}</div>
+
+          <!-- 普通分类 / JS 链接按钮 -->
+          <button
+            v-else
+            class="lc-chip"
+            :class="{ active: selectedCatUrl === cat.url }"
+            @click="onCategoryClick(cat)"
+          >
+            {{ cat.title }}
+          </button>
+        </template>
       </div>
 
       <div class="disc-body lc-scroll">
@@ -58,6 +116,12 @@
       </div>
     </section>
 
+    <SourceLoginDialog
+      v-model:open="loginDialogOpen"
+      :source="loginTargetSource"
+      @refresh-explore="selectedSourceUrl && selectSource(selectedSourceUrl)"
+    />
+
     <GlassDialog v-model:open="previewOpen" :title="previewBook?.name || '书籍预览'" width="500px">
       <div v-if="previewBook" class="prev-box">
         <div class="prev-top">
@@ -83,23 +147,29 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { Compass } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
-import type { SearchResultBook } from '../../shared/types';
+import type { BookSource, SearchResultBook } from '../../shared/types';
+import type { ExploreCategoryDto } from '../../shared/ipcApi';
 import BookCover from '@/components/BookCover.vue';
 import GlassDialog from '@/components/GlassDialog.vue';
+import SourceLoginDialog from '@/components/SourceLoginDialog.vue';
 
 const store = useAppStore();
 const sourceFilter = ref('');
 const selectedSourceUrl = ref('');
-const categories = ref<Array<{ title: string; url: string }>>([]);
+const categories = ref<ExploreCategoryDto[]>([]);
+const exploreForm = reactive<Record<string, string>>({});
 const selectedCatUrl = ref('');
 const books = ref<SearchResultBook[]>([]);
+const loadingCats = ref(false);
 const loading = ref(false);
 const page = ref(1);
 const previewOpen = ref(false);
 const previewBook = ref<SearchResultBook | null>(null);
+const loginDialogOpen = ref(false);
+const loginTargetSource = ref<BookSource | null>(null);
 
 const filteredSources = computed(() => {
   const q = sourceFilter.value.trim().toLowerCase();
@@ -114,14 +184,87 @@ const filteredSources = computed(() => {
   );
 });
 
+function cleanViewName(vn?: string) {
+  if (!vn) return '';
+  return vn.replace(/^'|'$/g, '');
+}
+
+function catFlexStyle(cat: ExploreCategoryDto): Record<string, string> {
+  const pct = cat.style?.layout_flexBasisPercent;
+  if (pct && pct >= 0.85) return { flex: '1 1 220px' };
+  if (pct && pct >= 0.35) return { flex: '0 1 180px' };
+  return { flex: '0 1 130px' };
+}
+
+function openSourceLogin(src: BookSource) {
+  loginTargetSource.value = src;
+  loginDialogOpen.value = true;
+}
+
 async function selectSource(url: string) {
   selectedSourceUrl.value = url;
-  categories.value = await window.legado.getExploreCategories(url);
-  if (categories.value.length > 0) {
-    selectCategory(categories.value[0].url);
-  } else {
-    books.value = [];
+  loadingCats.value = true;
+  books.value = [];
+  try {
+    categories.value = await window.legado.getExploreCategories(url);
+    for (const c of categories.value) {
+      if (c.type === 'select' || c.type === 'text') {
+        exploreForm[c.title] = c.default ?? c.chars?.[0] ?? '';
+      }
+    }
+    const firstLink = categories.value.find(
+      (c) => (!c.type || c.type === 'link') && c.url && !c.url.includes('{{java.'),
+    );
+    if (firstLink) {
+      await selectCategory(firstLink.url);
+    }
+  } catch (e) {
+    store.toast(`加载发现分类失败: ${(e as Error).message}`, 'error');
+    categories.value = [];
+  } finally {
+    loadingCats.value = false;
   }
+}
+
+async function onExploreSelectChange(cat: ExploreCategoryDto, val: string) {
+  exploreForm[cat.title] = val;
+  if (cat.action) await runExploreAction(cat.action);
+}
+
+async function runExploreAction(actionJs: string) {
+  if (!selectedSourceUrl.value || !actionJs) return;
+  try {
+    const res = await window.legado.runSourceLoginAction(
+      selectedSourceUrl.value,
+      actionJs,
+      { ...exploreForm },
+      false,
+    );
+    if (!res.ok) {
+      store.toast(`执行失败: ${res.error}`, 'error');
+      return;
+    }
+    if (res.openSearchKey) {
+      store.openSearch(res.openSearchKey);
+      return;
+    }
+    if (res.refreshExplore) {
+      await selectSource(selectedSourceUrl.value);
+    }
+  } catch (e) {
+    store.toast((e as Error).message, 'error');
+  }
+}
+
+async function onCategoryClick(cat: ExploreCategoryDto) {
+  const url = (cat.url || '').trim();
+  // Handle inline JS action links like `{{java.startBrowser("https://fanqienovel.com/", "番茄登录");}}`
+  const jsLinkMatch = url.match(/^\{\{([\s\S]+)\}\}$/);
+  if (jsLinkMatch) {
+    await runExploreAction(jsLinkMatch[1]);
+    return;
+  }
+  await selectCategory(url);
 }
 
 async function selectCategory(catUrl: string) {
@@ -206,7 +349,7 @@ onMounted(() => {
 }
 
 .disc-sidebar {
-  width: 236px;
+  width: 256px;
   flex-shrink: 0;
   padding: 10px;
   display: flex;
@@ -218,36 +361,67 @@ onMounted(() => {
   margin-bottom: 6px;
 }
 
-.disc-src-item {
-  border: none;
-  background: transparent;
-  color: var(--lc-text);
+.disc-src-row {
   padding: 9px 10px;
   border-radius: 9px;
-  text-align: left;
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.disc-src-row:hover {
+  background: var(--lc-accent-soft);
+}
+
+.disc-src-row.active {
+  background: var(--lc-accent);
+  color: #fff;
+}
+
+.src-info {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.disc-src-item:hover {
-  background: var(--lc-accent-soft);
-}
-
-.disc-src-item.active {
-  background: var(--lc-accent);
-  color: #fff;
-}
-
 .src-name {
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .src-grp {
   font-size: 11px;
   opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.src-quick-ops {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mini-op-btn {
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.mini-op-btn:hover {
+  opacity: 1;
 }
 
 .disc-main {
@@ -259,10 +433,48 @@ onMounted(() => {
   gap: 12px;
 }
 
-.disc-cats {
+.cats-loading {
+  font-size: 13px;
+  color: var(--lc-text-muted);
+  padding: 8px 4px;
+}
+
+.disc-cats-flex {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+  align-items: center;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+
+.exp-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.exp-ctrl-label {
+  color: var(--lc-text-secondary);
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.exp-select,
+.exp-input {
+  height: 30px;
+  padding: 3px 8px;
+  font-size: 12.5px;
+}
+
+.exp-section-title {
+  flex: 1 1 100%;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--lc-accent);
+  padding-top: 6px;
 }
 
 .disc-body {

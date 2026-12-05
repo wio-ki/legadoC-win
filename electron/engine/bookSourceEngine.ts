@@ -20,12 +20,23 @@ import {
   type RuleContext,
 } from './ruleParser';
 import { fetchWithWebView } from './webViewFetcher';
+import { LegadoJsRuntime, type JsExecutionOutcome } from './legadoJsRuntime';
+import type { BrowserWindow } from 'electron';
 import type { LegadoStore } from '../store';
 import log from '../logger';
 
 export interface ExploreCategory {
   title: string;
   url: string;
+  type?: 'link' | 'select' | 'text' | 'button';
+  action?: string;
+  chars?: string[];
+  default?: string;
+  viewName?: string;
+  style?: {
+    layout_flexGrow?: number;
+    layout_flexBasisPercent?: number;
+  };
 }
 
 export interface ParsedChapterParagraph {
@@ -37,7 +48,16 @@ export interface ParsedChapterParagraph {
 }
 
 export class BookSourceEngine {
-  constructor(private store: LegadoStore) {}
+  public readonly jsRuntime: LegadoJsRuntime;
+  private mainWindow: BrowserWindow | null = null;
+
+  constructor(private store: LegadoStore) {
+    this.jsRuntime = new LegadoJsRuntime(store);
+  }
+
+  setMainWindow(win: BrowserWindow | null) {
+    this.mainWindow = win;
+  }
 
   private bookTypeFromSource(source: BookSource): number {
     switch (source.bookSourceType) {
@@ -125,11 +145,45 @@ export class BookSourceEngine {
       variables: {},
       store: this.store,
     };
-    const spec = buildUrlSpec(source.searchUrl, ctx, { key: keyword, page });
+
+    let rawSearchUrl = source.searchUrl.trim();
+    if (rawSearchUrl.startsWith('@js:') || rawSearchUrl.includes('<js>')) {
+      const jsRes = await this.jsRuntime.execute({
+        source,
+        code: rawSearchUrl,
+        includeLoginJs: true,
+        result: '',
+        extraGlobals: { key: keyword, page },
+        mainWindow: this.mainWindow,
+      });
+      if (jsRes.ok && jsRes.value !== null && jsRes.value !== undefined) {
+        rawSearchUrl = String(jsRes.value).trim();
+      }
+    }
+
+    const spec = buildUrlSpec(rawSearchUrl, ctx, { key: keyword, page });
     const { body, finalUrl } = await executeNetworkRequest(spec, ctx);
     ctx.baseUrl = finalUrl;
 
-    const elements = evaluateElementsRule(body, source.ruleSearch.bookList, ctx);
+    // If bookList rule itself is JS-driven, run in full LegadoJsRuntime
+    let workBody = body;
+    let bookListRule = source.ruleSearch.bookList;
+    if (bookListRule.trim().startsWith('@js:') || bookListRule.includes('<js>')) {
+      const jsRes = await this.jsRuntime.execute({
+        source,
+        code: bookListRule,
+        includeLoginJs: true,
+        result: body,
+        extraGlobals: { key: keyword, page, baseUrl: finalUrl },
+        mainWindow: this.mainWindow,
+      });
+      if (jsRes.ok && jsRes.value !== null && jsRes.value !== undefined) {
+        workBody = typeof jsRes.value === 'string' ? jsRes.value : JSON.stringify(jsRes.value);
+        bookListRule = Array.isArray(jsRes.value) ? '$[*]' : '$.*';
+      }
+    }
+
+    const elements = evaluateElementsRule(workBody, bookListRule, ctx);
     const out: SearchResultBook[] = [];
     const rule = source.ruleSearch;
     const bType = this.bookTypeFromSource(source);
@@ -160,7 +214,31 @@ export class BookSourceEngine {
     return out;
   }
 
-  /** 解析书源发现分类 exploreUrl（支持 JSON 数组 / `标题::URL` 文本行 / `@js:` 动态生成） */
+  /** 解析书源发现分类 exploreUrl（支持 <js>/@js: 真同步执行 + 返回 select/text/button 交互控件） */
+  async parseExploreCategoriesAsync(source: BookSource): Promise<ExploreCategory[]> {
+    let raw = (source.exploreUrl || '').trim();
+    if (!raw) return [];
+    if (raw.startsWith('@js:') || raw.includes('<js>')) {
+      const jsRes = await this.jsRuntime.execute({
+        source,
+        code: raw,
+        includeLoginJs: true,
+        result: '',
+        mainWindow: this.mainWindow,
+      });
+      if (!jsRes.ok) {
+        throw new Error(jsRes.error || '发现页 JS 执行失败');
+      }
+      raw =
+        typeof jsRes.value === 'string'
+          ? jsRes.value
+          : jsRes.value !== null && jsRes.value !== undefined
+            ? JSON.stringify(jsRes.value)
+            : '';
+    }
+    return this.parseExploreCategoriesRaw(raw);
+  }
+
   parseExploreCategories(source: BookSource): ExploreCategory[] {
     let raw = (source.exploreUrl || '').trim();
     if (!raw) return [];
@@ -173,16 +251,36 @@ export class BookSourceEngine {
     if (raw.startsWith('@js:') || raw.includes('<js>')) {
       raw = String(evalEmbeddedJs(raw, '', ctx) ?? '');
     }
+    return this.parseExploreCategoriesRaw(raw);
+  }
 
-    // Try JSON array format: [{title, url, style}, ...]
+  private parseExploreCategoriesRaw(raw: string): ExploreCategory[] {
     if (raw.trim().startsWith('[')) {
       try {
-        const arr = JSON.parse(raw) as Array<{ title?: string; url?: string }>;
+        const arr = JSON.parse(raw) as Array<{
+          title?: string;
+          url?: string;
+          type?: 'select' | 'text' | 'button';
+          action?: string;
+          chars?: string[];
+          default?: string;
+          viewName?: string;
+          style?: { layout_flexGrow?: number; layout_flexBasisPercent?: number };
+        }>;
         return arr
-          .filter((x) => x && x.title && x.url)
-          .map((x) => ({ title: String(x.title), url: String(x.url) }));
+          .filter((x) => x && (x.title || x.type))
+          .map((x) => ({
+            title: String(x.title || ''),
+            url: String(x.url || ''),
+            type: x.type || 'link',
+            action: x.action,
+            chars: x.chars,
+            default: x.default,
+            viewName: x.viewName,
+            style: x.style,
+          }));
       } catch {
-        // fallback to line format
+        // fallback
       }
     }
 
@@ -194,10 +292,124 @@ export class BookSourceEngine {
       if (sep > 0) {
         const title = trimmed.slice(0, sep).trim();
         const url = trimmed.slice(sep + 2).trim();
-        if (title && url) cats.push({ title, url });
+        if (title) cats.push({ title, url, type: 'link' });
       }
     }
     return cats;
+  }
+
+  /** 解析动态或静态的书源 loginUi（1:1 对齐 SourceLoginDialog.kt） */
+  async resolveSourceLoginUi(source: BookSource): Promise<{
+    isUrlLogin: boolean;
+    loginUrl: string;
+    rows: Array<{
+      name: string;
+      type: 'text' | 'password' | 'button' | 'toggle' | 'select';
+      action?: string;
+      default?: string;
+      viewName?: string;
+      chars?: string[];
+      style?: { layout_flexGrow?: number; layout_flexBasisPercent?: number };
+    }>;
+    loginInfo: Record<string, string>;
+    loginHeader: string;
+    variable: string;
+  }> {
+    const rawLoginUrl = (source.loginUrl || '').trim();
+    const isUrlLogin = /^https?:\/\//i.test(rawLoginUrl) && !source.loginUi;
+    let loginInfo: Record<string, string> = {};
+    try {
+      const saved = this.store.getSourceLoginInfo(source.bookSourceUrl);
+      if (saved) loginInfo = JSON.parse(saved);
+    } catch {
+      loginInfo = {};
+    }
+
+    let rows: Array<{
+      name: string;
+      type: 'text' | 'password' | 'button' | 'toggle' | 'select';
+      action?: string;
+      default?: string;
+      viewName?: string;
+      chars?: string[];
+      style?: { layout_flexGrow?: number; layout_flexBasisPercent?: number };
+    }> = [];
+
+    if (source.loginUi && source.loginUi.trim()) {
+      let uiStr = source.loginUi.trim();
+      if (uiStr.startsWith('@js:') || uiStr.startsWith('<js>')) {
+        const res = await this.jsRuntime.execute({
+          source,
+          code: uiStr,
+          includeLoginJs: true,
+          result: loginInfo,
+          mainWindow: this.mainWindow,
+        });
+        if (res.ok && res.value) {
+          uiStr = typeof res.value === 'string' ? res.value : JSON.stringify(res.value);
+        }
+      }
+      try {
+        const parsed = JSON.parse(uiStr);
+        if (Array.isArray(parsed)) rows = parsed;
+      } catch (e) {
+        log.warn('[loginUi] JSON parse error:', e);
+      }
+    }
+
+    return {
+      isUrlLogin,
+      loginUrl: rawLoginUrl,
+      rows,
+      loginInfo,
+      loginHeader: this.store.getSourceLoginHeader(source.bookSourceUrl),
+      variable: this.store.getSourceVariable(source.bookSourceUrl),
+    };
+  }
+
+  /** 执行书源 loginUi 按钮或发现页交互控件 action JS（完整拼接 jsLib + loginUrl + action） */
+  async runSourceLoginAction(
+    source: BookSource,
+    actionJs: string,
+    formValues: Record<string, string>,
+    saveLoginInfo = true,
+  ): Promise<JsExecutionOutcome> {
+    if (saveLoginInfo && Object.keys(formValues).length > 0) {
+      this.store.putSourceLoginInfo(source.bookSourceUrl, JSON.stringify(formValues));
+    }
+    // If action is an absolute URL, open interactive browser directly
+    if (/^https?:\/\//i.test(actionJs.trim())) {
+      return this.jsRuntime.execute({
+        source,
+        code: `java.startBrowser(${JSON.stringify(actionJs.trim())}, ${JSON.stringify(source.bookSourceName)});`,
+        includeLoginJs: false,
+        result: formValues,
+        mainWindow: this.mainWindow,
+      });
+    }
+    return this.jsRuntime.execute({
+      source,
+      code: actionJs,
+      includeLoginJs: true,
+      result: { ...formValues },
+      extraGlobals: { infoMap: { ...formValues } },
+      mainWindow: this.mainWindow,
+    });
+  }
+
+  /** 顶部「确定(登录)」动作：保存 loginInfo 并调用 login()（对齐 SourceLoginDialog.kt#login） */
+  async submitSourceLogin(
+    source: BookSource,
+    formValues: Record<string, string>,
+  ): Promise<JsExecutionOutcome> {
+    this.store.putSourceLoginInfo(source.bookSourceUrl, JSON.stringify(formValues));
+    return this.jsRuntime.execute({
+      source,
+      code: `if (typeof login === 'function') { login.apply(this); } else { java.toast('已保存登录信息'); }`,
+      includeLoginJs: true,
+      result: { ...formValues },
+      mainWindow: this.mainWindow,
+    });
   }
 
   async fetchExploreBooks(
@@ -743,28 +955,6 @@ export class BookSourceEngine {
     }
     this.store.saveChapters(audioBookUrl, chapters);
     return cleared;
-  }
-
-  /** 执行书源 loginUi 按钮动作 JS */
-  runSourceLoginAction(
-    source: BookSource,
-    actionJs: string,
-    formValues: Record<string, string>,
-  ): { ok: boolean; output: string } {
-    const ctx: RuleContext = {
-      baseUrl: source.bookSourceUrl,
-      source,
-      variables: { ...formValues },
-      store: this.store,
-    };
-    try {
-      const out = evalEmbeddedJs(actionJs, JSON.stringify(formValues), ctx, {
-        result: formValues,
-      });
-      return { ok: true, output: out === undefined ? '执行完成' : String(out) };
-    } catch (e) {
-      return { ok: false, output: e instanceof Error ? e.message : String(e) };
-    }
   }
 
   /** 从网址导入书源 JSON */

@@ -1,7 +1,10 @@
 import { BrowserWindow, session } from 'electron';
 import log from '../logger';
+import type { LegadoStore } from '../store';
 
 const SOURCE_PARTITION = 'persist:legadoc-sources';
+export const DEFAULT_WEBVIEW_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
 export function getSourceSession() {
   return session.fromPartition(SOURCE_PARTITION);
@@ -10,7 +13,8 @@ export function getSourceSession() {
 export async function getCookiesForUrl(url: string): Promise<string> {
   try {
     const ses = getSourceSession();
-    const cookies = await ses.cookies.get({ url });
+    const normUrl = url.includes('://') ? url : `https://${url}`;
+    const cookies = await ses.cookies.get({ url: normUrl });
     return cookies.map((c) => `${c.name}=${c.value}`).join('; ');
   } catch {
     return '';
@@ -20,6 +24,7 @@ export async function getCookiesForUrl(url: string): Promise<string> {
 export async function setCookieForUrl(url: string, cookieStr: string): Promise<void> {
   try {
     const ses = getSourceSession();
+    const normUrl = url.includes('://') ? url : `https://${url}`;
     const parts = cookieStr.split(';').map((s) => s.trim()).filter(Boolean);
     for (const p of parts) {
       const eq = p.indexOf('=');
@@ -27,10 +32,23 @@ export async function setCookieForUrl(url: string, cookieStr: string): Promise<v
       const name = p.slice(0, eq).trim();
       const value = p.slice(eq + 1).trim();
       if (/^(path|domain|expires|max-age|samesite|secure|httponly)$/i.test(name)) continue;
-      await ses.cookies.set({ url, name, value });
+      await ses.cookies.set({ url: normUrl, name, value });
     }
   } catch (e) {
     log.warn('[webview] setCookieForUrl failed:', e);
+  }
+}
+
+export async function removeCookiesForUrl(url: string): Promise<void> {
+  try {
+    const ses = getSourceSession();
+    const normUrl = url.includes('://') ? url : `https://${url}`;
+    const cookies = await ses.cookies.get({ url: normUrl });
+    for (const c of cookies) {
+      await ses.cookies.remove(normUrl, c.name);
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -50,9 +68,6 @@ export interface WebViewFetchResult {
   jsResult?: string;
 }
 
-/**
- * 隐藏 Chromium WebView 抓取器：支持 JS 渲染页面、webJs 注入、sourceRegex 资源嗅探（音频/视频/评论接口）
- */
 export async function fetchWithWebView(opts: WebViewFetchOptions): Promise<WebViewFetchResult> {
   const timeoutMs = opts.timeoutMs ?? 20000;
   const waitMs = opts.waitMs ?? 800;
@@ -78,12 +93,8 @@ export async function fetchWithWebView(opts: WebViewFetchOptions): Promise<WebVi
 
     const cleanup = () => {
       clearTimeout(timer);
-      if (regex) {
-        ses.webRequest.onBeforeRequest(null);
-      }
-      if (!win.isDestroyed()) {
-        win.destroy();
-      }
+      if (regex) ses.webRequest.onBeforeRequest(null);
+      if (!win.isDestroyed()) win.destroy();
     };
 
     const done = (res: WebViewFetchResult) => {
@@ -108,7 +119,7 @@ export async function fetchWithWebView(opts: WebViewFetchOptions): Promise<WebVi
           return;
         }
       } catch {
-        // fall through
+        // ignore
       }
       fail(new Error(`WebView 抓取超时 (${timeoutMs}ms): ${opts.url}`));
     }, timeoutMs);
@@ -124,9 +135,7 @@ export async function fetchWithWebView(opts: WebViewFetchOptions): Promise<WebVi
 
     win.webContents.on('did-finish-load', async () => {
       try {
-        if (waitMs > 0) {
-          await new Promise((r) => setTimeout(r, waitMs));
-        }
+        if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
         let jsResult: string | undefined;
         if (opts.webJs && opts.webJs.trim()) {
           const r = await win.webContents.executeJavaScript(opts.webJs, true);
@@ -145,7 +154,7 @@ export async function fetchWithWebView(opts: WebViewFetchOptions): Promise<WebVi
     });
 
     win.webContents.on('did-fail-load', (_ev, code, desc) => {
-      if (code === -3) return; // ERR_ABORTED on redirect
+      if (code === -3) return;
       fail(new Error(`WebView 加载失败 (${code}): ${desc}`));
     });
 
@@ -155,26 +164,57 @@ export async function fetchWithWebView(opts: WebViewFetchOptions): Promise<WebVi
           .join('\n')
       : undefined;
 
-    win.loadURL(opts.url, {
-      userAgent:
-        opts.headers?.['User-Agent'] ||
-        opts.headers?.['user-agent'] ||
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
-      extraHeaders,
-    }).catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
+    win
+      .loadURL(opts.url, {
+        userAgent: opts.headers?.['User-Agent'] || opts.headers?.['user-agent'] || DEFAULT_WEBVIEW_UA,
+        extraHeaders,
+      })
+      .catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
   });
 }
 
+export interface InteractiveBrowserOptions {
+  url?: string;
+  html?: string;
+  title?: string;
+  awaitConfirm?: boolean;
+  store?: LegadoStore;
+}
+
+export interface InteractiveBrowserResult {
+  confirmed: boolean;
+  body: string;
+  url: string;
+  cookies: string;
+}
+
 /**
- * 打开可见的书源登录 / 浏览窗口（支持 Cookie 持久化自动保存至 persist:legadoc-sources）
+ * 交互式内置浏览器窗口（对齐阅读C WebViewActivity / startBrowserAwait / showBrowser）：
+ * - 支持加载外部 URL（网页登录、注册、用户后台）或 data:text/html / HTML 字符串（书源设置页、线路选择、段评设置）
+ * - 顶部自动注入「✓ 确定保存（对齐阅读C右上角√）」浮动操作条，点击确认或关闭时抓取最新 DOM HTML 并双向同步 Cookie！
  */
-export function openSourceBrowserWindow(url: string, title = '书源登录 / 浏览'): Promise<{ closed: boolean; cookies: string }> {
-  return new Promise((resolve) => {
-    const ses = getSourceSession();
+export async function openInteractiveBrowserWindow(
+  opts: InteractiveBrowserOptions,
+): Promise<InteractiveBrowserResult> {
+  const ses = getSourceSession();
+  const targetUrl = (opts.url || '').trim();
+
+  // Push any stored cookies for this host into Electron session before loading
+  if (opts.store && /^https?:\/\//i.test(targetUrl)) {
+    const storedCk = opts.store.getSourceCookie(targetUrl);
+    if (storedCk) await setCookieForUrl(targetUrl, storedCk);
+  }
+
+  return new Promise<InteractiveBrowserResult>((resolve) => {
+    let latestHtml = '';
+    let latestUrl = targetUrl;
+    let confirmed = false;
+    let settled = false;
+
     const win = new BrowserWindow({
-      width: 980,
-      height: 740,
-      title,
+      width: 920,
+      height: 760,
+      title: opts.title || '阅读C 内置浏览器',
       autoHideMenuBar: true,
       webPreferences: {
         session: ses,
@@ -182,10 +222,116 @@ export function openSourceBrowserWindow(url: string, title = '书源登录 / 浏
         nodeIntegration: false,
       },
     });
-    win.loadURL(url).catch((e) => log.warn('[browser] loadURL failed:', e));
-    win.on('closed', async () => {
-      const cookies = await getCookiesForUrl(url);
-      resolve({ closed: true, cookies });
+
+    const snapshotDom = async () => {
+      try {
+        if (!win.isDestroyed()) {
+          latestUrl = win.webContents.getURL() || latestUrl;
+          const html = await win.webContents.executeJavaScript(
+            '(() => { const bar = document.getElementById("__legadoc_confirm_bar__"); if (bar) bar.remove(); return document.documentElement ? document.documentElement.outerHTML : ""; })()',
+          );
+          if (typeof html === 'string' && html.length > 0) latestHtml = html;
+        }
+      } catch {
+        // ignore snapshot errors
+      }
+    };
+
+    const injectConfirmBar = async () => {
+      if (win.isDestroyed()) return;
+      try {
+        await win.webContents.executeJavaScript(`
+          (() => {
+            if (document.getElementById('__legadoc_confirm_bar__')) return;
+            const bar = document.createElement('div');
+            bar.id = '__legadoc_confirm_bar__';
+            bar.style.cssText = 'position:fixed;top:12px;right:16px;z-index:2147483647;display:flex;gap:8px;align-items:center;background:rgba(15,23,42,0.88);color:#fff;padding:6px 12px;border-radius:999px;font-family:sans-serif;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,0.3);backdrop-filter:blur(10px);';
+            const ok = document.createElement('button');
+            ok.textContent = '✓ 完成并保存';
+            ok.style.cssText = 'border:none;background:#0A84FF;color:#fff;padding:5px 14px;border-radius:999px;font-weight:700;cursor:pointer;font-size:13px;';
+            ok.onclick = () => { document.title = '__LEGADOC_CONFIRM__'; };
+            const closeBtn = document.createElement('button');
+            closeBtn.textContent = '取消';
+            closeBtn.style.cssText = 'border:none;background:rgba(255,255,255,0.18);color:#fff;padding:5px 10px;border-radius:999px;cursor:pointer;font-size:12px;';
+            closeBtn.onclick = () => { document.title = '__LEGADOC_CANCEL__'; };
+            bar.appendChild(ok);
+            bar.appendChild(closeBtn);
+            document.body && document.body.appendChild(bar);
+          })();
+        `);
+      } catch {
+        // ignore injection error on restricted pages
+      }
+    };
+
+    win.webContents.on('did-finish-load', async () => {
+      await snapshotDom();
+      await injectConfirmBar();
     });
+
+    win.webContents.on('page-title-updated', async (_ev, title) => {
+      if (title === '__LEGADOC_CONFIRM__') {
+        confirmed = true;
+        await snapshotDom();
+        if (!win.isDestroyed()) win.close();
+      } else if (title === '__LEGADOC_CANCEL__') {
+        confirmed = false;
+        if (!win.isDestroyed()) win.close();
+      }
+    });
+
+    win.on('close', async (ev) => {
+      if (!settled && !confirmed) {
+        // Capture latest DOM before window destroys so settings or login cookies are never lost
+        ev.preventDefault();
+        await snapshotDom();
+        settled = true;
+        win.destroy();
+      }
+    });
+
+    win.on('closed', async () => {
+      let cookies = '';
+      if (/^https?:\/\//i.test(latestUrl)) {
+        cookies = await getCookiesForUrl(latestUrl);
+        if (cookies && opts.store) {
+          opts.store.setSourceCookie(latestUrl, cookies);
+        }
+      }
+      if (/^https?:\/\//i.test(targetUrl) && targetUrl !== latestUrl) {
+        const targetCk = await getCookiesForUrl(targetUrl);
+        if (targetCk && opts.store) {
+          opts.store.setSourceCookie(targetUrl, targetCk);
+          if (!cookies) cookies = targetCk;
+        }
+      }
+      resolve({
+        confirmed: confirmed || !opts.awaitConfirm,
+        body: latestHtml,
+        url: latestUrl,
+        cookies,
+      });
+    });
+
+    if (opts.html) {
+      const b64 = Buffer.from(opts.html, 'utf8').toString('base64');
+      win.loadURL(`data:text/html;charset=utf-8;base64,${b64}`).catch((e) =>
+        log.warn('[browser] loadHTML failed:', e),
+      );
+    } else if (targetUrl) {
+      win.loadURL(targetUrl, { userAgent: DEFAULT_WEBVIEW_UA }).catch((e) =>
+        log.warn('[browser] loadURL failed:', e),
+      );
+    }
   });
+}
+
+/** 兼容旧调用签名 */
+export async function openSourceBrowserWindow(
+  url: string,
+  title = '书源登录 / 浏览',
+  store?: LegadoStore,
+): Promise<{ closed: boolean; cookies: string }> {
+  const res = await openInteractiveBrowserWindow({ url, title, store });
+  return { closed: true, cookies: res.cookies };
 }

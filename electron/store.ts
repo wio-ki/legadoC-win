@@ -61,6 +61,10 @@ export interface DatabaseSnapshot {
   creationResults: CreationResult[];
   pendingReviews: PendingReviewComment[];
   searchHistory: string[];
+  sourceVariables: Record<string, string>;
+  sourceLoginInfo: Record<string, string>;
+  sourceLoginHeader: Record<string, string>;
+  sourceCookies: Record<string, string>;
   settings: AppSettings;
 }
 
@@ -189,6 +193,10 @@ export class LegadoStore {
       creationResults: readJsonSafe<CreationResult[]>(this.tablePath('creationResults'), []),
       pendingReviews: readJsonSafe<PendingReviewComment[]>(this.tablePath('pendingReviews'), []),
       searchHistory: readJsonSafe<string[]>(this.tablePath('searchHistory'), []),
+      sourceVariables: readJsonSafe<Record<string, string>>(this.tablePath('sourceVariables'), {}),
+      sourceLoginInfo: readJsonSafe<Record<string, string>>(this.tablePath('sourceLoginInfo'), {}),
+      sourceLoginHeader: readJsonSafe<Record<string, string>>(this.tablePath('sourceLoginHeader'), {}),
+      sourceCookies: readJsonSafe<Record<string, string>>(this.tablePath('sourceCookies'), {}),
       settings,
     };
   }
@@ -842,6 +850,116 @@ export class LegadoStore {
       value,
       expireAt: saveTimeSec > 0 ? Date.now() + saveTimeSec * 1000 : undefined,
     });
+  }
+
+  deleteEngineCache(key: string) {
+    const p = path.join(this.cacheDir, `kv_${md5Hex(key)}.json`);
+    if (fs.existsSync(p)) {
+      try {
+        fs.unlinkSync(p);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // ==================== Source Variables / LoginInfo / LoginHeader / Cookies ====================
+
+  getSourceVariable(sourceKey: string): string {
+    return this.db.sourceVariables[sourceKey] || '';
+  }
+
+  setSourceVariable(sourceKey: string, val: string) {
+    if (!val) delete this.db.sourceVariables[sourceKey];
+    else this.db.sourceVariables[sourceKey] = val;
+    this.saveTable('sourceVariables');
+  }
+
+  getSourceLoginInfo(sourceKey: string): string {
+    return this.db.sourceLoginInfo[sourceKey] || '';
+  }
+
+  putSourceLoginInfo(sourceKey: string, jsonStr: string) {
+    if (!jsonStr) delete this.db.sourceLoginInfo[sourceKey];
+    else this.db.sourceLoginInfo[sourceKey] = jsonStr;
+    this.saveTable('sourceLoginInfo');
+  }
+
+  removeSourceLoginInfo(sourceKey: string) {
+    delete this.db.sourceLoginInfo[sourceKey];
+    this.saveTable('sourceLoginInfo');
+  }
+
+  getSourceLoginHeader(sourceKey: string): string {
+    return this.db.sourceLoginHeader[sourceKey] || '';
+  }
+
+  putSourceLoginHeader(sourceKey: string, headerStr: string) {
+    if (!headerStr) delete this.db.sourceLoginHeader[sourceKey];
+    else this.db.sourceLoginHeader[sourceKey] = headerStr;
+    this.saveTable('sourceLoginHeader');
+  }
+
+  removeSourceLoginHeader(sourceKey: string) {
+    delete this.db.sourceLoginHeader[sourceKey];
+    this.saveTable('sourceLoginHeader');
+  }
+
+  private normalizeCookieHost(urlOrHost: string): string {
+    const raw = (urlOrHost || '').trim();
+    if (!raw) return '';
+    try {
+      const u = raw.includes('://') ? new URL(raw) : new URL(`https://${raw}`);
+      return u.hostname.toLowerCase();
+    } catch {
+      return raw.replace(/^https?:\/\//i, '').split('/')[0].toLowerCase();
+    }
+  }
+
+  getSourceCookie(urlOrHost: string): string {
+    const host = this.normalizeCookieHost(urlOrHost);
+    if (!host) return '';
+    if (this.db.sourceCookies[host]) return this.db.sourceCookies[host];
+    // Match parent domain (e.g. fanqienovel.com matches www.fanqienovel.com)
+    for (const [k, v] of Object.entries(this.db.sourceCookies)) {
+      if (host === k || host.endsWith(`.${k}`) || k.endsWith(`.${host}`)) {
+        return v;
+      }
+    }
+    return '';
+  }
+
+  setSourceCookie(urlOrHost: string, cookieStr: string) {
+    const host = this.normalizeCookieHost(urlOrHost);
+    if (!host) return;
+    const existing = this.db.sourceCookies[host] || '';
+    const map = new Map<string, string>();
+    for (const src of [existing, cookieStr]) {
+      for (const pair of src.split(';')) {
+        const trimmed = pair.trim();
+        const eq = trimmed.indexOf('=');
+        if (eq <= 0) continue;
+        const k = trimmed.slice(0, eq).trim();
+        const v = trimmed.slice(eq + 1).trim();
+        if (/^(path|domain|expires|max-age|samesite|secure|httponly)$/i.test(k)) continue;
+        map.set(k, v);
+      }
+    }
+    this.db.sourceCookies[host] = Array.from(map.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+    this.saveTable('sourceCookies');
+  }
+
+  removeSourceCookie(urlOrHost: string) {
+    const host = this.normalizeCookieHost(urlOrHost);
+    if (!host) return;
+    for (const k of Object.keys(this.db.sourceCookies)) {
+      if (k === host || k.endsWith(`.${host}`) || host.endsWith(`.${k}`)) {
+        delete this.db.sourceCookies[k];
+      }
+    }
+    this.saveTable('sourceCookies');
   }
 
   saveMediaFile(buffer: Buffer, ext: string): string {

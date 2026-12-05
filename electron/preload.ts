@@ -71,8 +71,19 @@ const api: LegadoApi = {
   fetchExploreBooks: (sourceUrl, exploreUrl, page) =>
     ipcRenderer.invoke('sources:explore-books', sourceUrl, exploreUrl, page),
   openSourceLoginBrowser: (url, title) => ipcRenderer.invoke('sources:login-browser', url, title),
-  runSourceLoginAction: (sourceUrl, actionJs, formValues) =>
-    ipcRenderer.invoke('sources:login-action', sourceUrl, actionJs, formValues),
+  resolveSourceLoginUi: (sourceUrl) => ipcRenderer.invoke('sources:login-ui', sourceUrl),
+  runSourceLoginAction: (sourceUrl, actionJs, formValues, saveLoginInfo = true) =>
+    ipcRenderer.invoke('sources:login-action', sourceUrl, actionJs, formValues, saveLoginInfo),
+  submitSourceLogin: (sourceUrl, formValues) =>
+    ipcRenderer.invoke('sources:login-submit', sourceUrl, formValues),
+  clearSourceLoginHeader: (sourceUrl) => ipcRenderer.invoke('sources:login-clear-header', sourceUrl),
+  saveSourceVariable: (sourceUrl, value) => ipcRenderer.invoke('sources:save-var', sourceUrl, value),
+  onSourceToast: (cb) => {
+    const listener = (_ev: Electron.IpcRendererEvent, data: { message: string; long: boolean }) =>
+      cb(data);
+    ipcRenderer.on('source:toast', listener);
+    return () => ipcRenderer.removeListener('source:toast', listener);
+  },
   fuseAudioAndTextBooks: (audioUrl, textUrl) =>
     ipcRenderer.invoke('sources:fuse', audioUrl, textUrl),
   clearAudioTextFusion: (audioUrl) => ipcRenderer.invoke('sources:fuse-clear', audioUrl),

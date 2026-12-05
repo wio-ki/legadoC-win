@@ -188,6 +188,7 @@ function createWindow() {
   }
 
   updater.attachWindow(mainWindow);
+  bookEngine.setMainWindow(mainWindow);
   if (settings.updateAutoCheck) {
     setTimeout(() => {
       updater.checkForUpdates(false).catch(() => undefined);
@@ -418,9 +419,9 @@ function registerIpcHandlers() {
       return bookEngine.searchBooks(keyword, opts);
     },
   );
-  ipcMain.handle('sources:explore-cats', (_e, sourceUrl: string) => {
+  ipcMain.handle('sources:explore-cats', async (_e, sourceUrl: string) => {
     const src = store.getBookSource(sourceUrl);
-    return src ? bookEngine.parseExploreCategories(src) : [];
+    return src ? bookEngine.parseExploreCategoriesAsync(src) : [];
   });
   ipcMain.handle('sources:explore-books', (_e, sourceUrl: string, exploreUrl: string, page = 1) => {
     const src = store.getBookSource(sourceUrl);
@@ -428,16 +429,41 @@ function registerIpcHandlers() {
     return bookEngine.fetchExploreBooks(src, exploreUrl, page);
   });
   ipcMain.handle('sources:login-browser', (_e, url: string, title?: string) =>
-    openSourceBrowserWindow(url, title),
+    openSourceBrowserWindow(url, title, store),
   );
+  ipcMain.handle('sources:login-ui', async (_e, sourceUrl: string) => {
+    const src = store.getBookSource(sourceUrl);
+    if (!src) throw new Error('书源不存在');
+    return bookEngine.resolveSourceLoginUi(src);
+  });
   ipcMain.handle(
     'sources:login-action',
-    (_e, sourceUrl: string, actionJs: string, formValues: Record<string, string>) => {
+    async (
+      _e,
+      sourceUrl: string,
+      actionJs: string,
+      formValues: Record<string, string>,
+      saveLoginInfo = true,
+    ) => {
       const src = store.getBookSource(sourceUrl);
       if (!src) throw new Error('书源不存在');
-      return bookEngine.runSourceLoginAction(src, actionJs, formValues);
+      return bookEngine.runSourceLoginAction(src, actionJs, formValues, saveLoginInfo);
     },
   );
+  ipcMain.handle(
+    'sources:login-submit',
+    async (_e, sourceUrl: string, formValues: Record<string, string>) => {
+      const src = store.getBookSource(sourceUrl);
+      if (!src) throw new Error('书源不存在');
+      return bookEngine.submitSourceLogin(src, formValues);
+    },
+  );
+  ipcMain.handle('sources:login-clear-header', (_e, sourceUrl: string) => {
+    store.removeSourceLoginHeader(sourceUrl);
+  });
+  ipcMain.handle('sources:save-var', (_e, sourceUrl: string, value: string) => {
+    store.setSourceVariable(sourceUrl, value);
+  });
   ipcMain.handle('sources:fuse', (_e, audioUrl: string, textUrl: string) =>
     bookEngine.fuseAudioAndTextBooks(audioUrl, textUrl),
   );

@@ -78,6 +78,49 @@ export interface AiStreamChunkEvent {
   reasoning: string;
 }
 
+export interface ExploreCategoryDto {
+  title: string;
+  url: string;
+  type?: 'link' | 'select' | 'text' | 'button';
+  action?: string;
+  chars?: string[];
+  default?: string;
+  viewName?: string;
+  style?: {
+    layout_flexGrow?: number;
+    layout_flexBasisPercent?: number;
+  };
+}
+
+export interface SourceLoginUiDto {
+  isUrlLogin: boolean;
+  loginUrl: string;
+  rows: Array<{
+    name: string;
+    type: 'text' | 'password' | 'button' | 'toggle' | 'select';
+    action?: string;
+    default?: string;
+    viewName?: string;
+    chars?: string[];
+    style?: { layout_flexGrow?: number; layout_flexBasisPercent?: number };
+  }>;
+  loginInfo: Record<string, string>;
+  loginHeader: string;
+  variable: string;
+}
+
+export interface JsExecutionOutcomeDto {
+  ok: boolean;
+  value: unknown;
+  error?: string;
+  toasts: string[];
+  logs: string[];
+  refreshExplore: boolean;
+  reLoginView: boolean;
+  openSearchKey?: string;
+  updatedLoginInfo?: Record<string, string>;
+}
+
 export interface LegadoApi {
   // Window & App
   windowMinimize(): Promise<void>;
@@ -145,10 +188,15 @@ export interface LegadoApi {
   importSourcesFromUrl(url: string): Promise<{ added: number; updated: number; total: number }>;
   importSourcesFromFile(filePath: string): Promise<{ added: number; updated: number; total: number }>;
   searchBooks(keyword: string, opts?: { sourceUrls?: string[]; page?: number }): Promise<SearchResultBook[]>;
-  getExploreCategories(sourceUrl: string): Promise<Array<{ title: string; url: string }>>;
+  getExploreCategories(sourceUrl: string): Promise<ExploreCategoryDto[]>;
   fetchExploreBooks(sourceUrl: string, exploreUrl: string, page?: number): Promise<SearchResultBook[]>;
   openSourceLoginBrowser(url: string, title?: string): Promise<{ closed: boolean; cookies: string }>;
-  runSourceLoginAction(sourceUrl: string, actionJs: string, formValues: Record<string, string>): Promise<{ ok: boolean; output: string }>;
+  resolveSourceLoginUi(sourceUrl: string): Promise<SourceLoginUiDto>;
+  runSourceLoginAction(sourceUrl: string, actionJs: string, formValues: Record<string, string>, saveLoginInfo?: boolean): Promise<JsExecutionOutcomeDto>;
+  submitSourceLogin(sourceUrl: string, formValues: Record<string, string>): Promise<JsExecutionOutcomeDto>;
+  clearSourceLoginHeader(sourceUrl: string): Promise<void>;
+  saveSourceVariable(sourceUrl: string, value: string): Promise<void>;
+  onSourceToast(cb: (ev: { message: string; long: boolean }) => void): () => void;
   fuseAudioAndTextBooks(audioBookUrl: string, textBookUrl: string): Promise<{ matchedChapters: number; fusedBubbles: number }>;
   clearAudioTextFusion(audioBookUrl: string): Promise<number>;
   getSearchHistory(): Promise<string[]>;

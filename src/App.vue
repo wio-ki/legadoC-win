@@ -83,13 +83,19 @@ function onGlobalKeyDown(ev: KeyboardEvent) {
   }
 }
 
+let offSourceToast: (() => void) | null = null;
+
 onMounted(() => {
   store.bootstrap();
   window.addEventListener('keydown', onGlobalKeyDown);
+  offSourceToast = window.legado.onSourceToast((ev) => {
+    store.toast(ev.message, 'info', ev.long ? 4200 : 2600);
+  });
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKeyDown);
+  offSourceToast?.();
 });
 </script>
 

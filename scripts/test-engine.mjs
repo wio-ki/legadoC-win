@@ -319,3 +319,68 @@ test('LegadoWebServer exposes compatible /getBookshelf and /getBookSources endpo
     await srv.stop();
   }
 });
+
+test('LegadoJsRuntime executes loginUrl + jsLib + loginUi actions synchronously with toast & cookie persistence', async () => {
+  const dataRoot = path.join(tmpDir, 'login-runtime-db');
+  const store = new LegadoStore(dataRoot);
+  const engine = new BookSourceEngine(store);
+
+  const syntheticSource = {
+    bookSourceUrl: 'demo-login-source',
+    bookSourceName: '测试登录书源',
+    bookSourceType: 0,
+    customOrder: 0,
+    enabled: true,
+    enabledExplore: true,
+    lastUpdateTime: 1,
+    respondTime: 1000,
+    weight: 0,
+    jsLib: `
+      function getTok() { return cookie.getCookie('https://demo.local'); }
+      function setTok(v) { cookie.setCookie('https://demo.local', 'token=' + v); }
+    `,
+    loginUrl: `
+      function login(flag) {
+        if (!result.邮箱 || !result.密码) {
+          java.longToast('请先输入账号密码');
+          return false;
+        }
+        setTok('ok_' + result.邮箱);
+        source.setVariable(JSON.stringify({ user: result.邮箱 }));
+        java.longToast('登录成功:' + result.邮箱);
+        return true;
+      }
+      function checkToken() {
+        java.toast('CK=' + getTok());
+      }
+    `,
+    loginUi: JSON.stringify([
+      { name: '邮箱', type: 'text' },
+      { name: '密码', type: 'password' },
+      { name: '登录账号', type: 'button', action: 'login(true)' },
+      { name: '查看状态', type: 'button', action: 'checkToken()' },
+    ]),
+  };
+
+  store.saveBookSources([syntheticSource]);
+
+  const ui = await engine.resolveSourceLoginUi(syntheticSource);
+  assert.equal(ui.isUrlLogin, false);
+  assert.equal(ui.rows.length, 4);
+
+  const emptyRes = await engine.runSourceLoginAction(syntheticSource, 'login(true)', { 邮箱: '', 密码: '' });
+  assert.equal(emptyRes.ok, true);
+  assert.ok(emptyRes.toasts.some((t) => t.includes('请先输入账号密码')));
+
+  const okRes = await engine.runSourceLoginAction(syntheticSource, 'login(true)', {
+    邮箱: 'a@b.com',
+    密码: '123',
+  });
+  assert.equal(okRes.ok, true);
+  assert.ok(okRes.toasts.some((t) => t.includes('登录成功:a@b.com')));
+  assert.ok(store.getSourceVariable('demo-login-source').includes('a@b.com'));
+
+  const ckRes = await engine.runSourceLoginAction(syntheticSource, 'checkToken()', {});
+  assert.equal(ckRes.ok, true);
+  assert.ok(ckRes.toasts.some((t) => t.includes('token=ok_a@b.com')));
+});

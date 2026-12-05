@@ -246,76 +246,97 @@
         </div>
       </section>
 
-      <!-- ==================== 5. 备份恢复 / WebDAV / 手机端阅读C 互通 ==================== -->
+      <!-- ==================== 5. 备份与恢复（1:1 对齐原版阅读C pref_config_backup.xml） ==================== -->
       <section v-else-if="store.subPage === 'backup'" class="hub-stack">
+        <!-- 分组一：WebDAV 设置 -->
         <div class="hub-card lc-surface">
-          <h3>本地 ZIP 备份与恢复（兼容手机端阅读C backup.zip）</h3>
-          <div class="chip-row">
-            <button class="lc-btn primary" @click="exportBackup">导出阅读C 备份 ZIP</button>
-            <button class="lc-btn" @click="importBackup">从阅读C 备份 ZIP 恢复</button>
-          </div>
-        </div>
-
-        <div class="hub-card lc-surface">
-          <h3>WebDAV 云同步（同步备份包 + 阅读C 进度文件互通）</h3>
+          <h3>WebDAV 设置</h3>
           <div class="form-grid">
             <label>
               <span>WebDAV 服务器地址</span>
-              <input v-model="wdUrl" class="lc-input" placeholder="https://dav.jianguoyun.com/dav/" />
+              <input v-model="wdUrl" class="lc-input" placeholder="https://dav.jianguoyun.com/dav/" @blur="saveWebDavSilent" />
             </label>
             <label>
-              <span>子目录</span>
-              <input v-model="wdSub" class="lc-input" placeholder="legado" />
+              <span>WebDAV 账号</span>
+              <input v-model="wdUser" class="lc-input" placeholder="邮箱 / 用户名" @blur="saveWebDavSilent" />
             </label>
             <label>
-              <span>账号</span>
-              <input v-model="wdUser" class="lc-input" />
+              <span>WebDAV 密码</span>
+              <input v-model="wdPass" type="password" class="lc-input" placeholder="应用专用密码" @blur="saveWebDavSilent" />
             </label>
             <label>
-              <span>应用密码</span>
-              <input v-model="wdPass" type="password" class="lc-input" />
+              <span>WebDAV 子目录</span>
+              <input v-model="wdSub" class="lc-input" placeholder="legado" @blur="saveWebDavSilent" />
             </label>
           </div>
-          <div class="chip-row" style="margin-top: 12px">
-            <button class="lc-btn" @click="saveWebDav">保存配置</button>
-            <button class="lc-btn primary" @click="uploadWebDav">立即云备份</button>
-            <button class="lc-btn" @click="listWebDavBackups">查看云端备份列表</button>
-          </div>
-          <div v-if="wdFiles.length > 0" class="wd-list">
-            <div v-for="f in wdFiles" :key="f" class="item-row">
-              <span>{{ f }}</span>
-              <button class="lc-btn sm primary" @click="restoreWebDav(f)">恢复此备份</button>
-            </div>
+          <div class="pref-switch-row" style="margin-top: 12px">
+            <label class="inline-check">
+              <input
+                type="checkbox"
+                :checked="store.settings.autoSyncProgress"
+                @change="store.saveSettings({ autoSyncProgress: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>同步阅读进度（与手机端阅读C 共用 bookProgress 目录）</span>
+            </label>
+            <button class="lc-btn sm" @click="saveWebDav">保存 WebDAV 配置</button>
           </div>
         </div>
 
+        <!-- 分组二：备份与恢复（完全对齐原版「备份 / 恢复」双入口） -->
         <div class="hub-card lc-surface">
-          <h3>手机端阅读C 局域网一键迁移</h3>
-          <p class="ir-sub">在手机端阅读C 开启「Web 服务」，把地址填在下方即可一键拉取书源与书架：</p>
-          <div class="chip-row">
+          <h3>备份与恢复</h3>
+          <div class="backup-action-list">
+            <button class="pref-action-row" :disabled="wdBusy" @click="uploadWebDav">
+              <div class="par-text">
+                <strong>备份（WebDAV 云端备份）</strong>
+                <span>将书架、书源、分组、合集、替换规则、书签等打包上传至 WebDAV</span>
+              </div>
+              <span class="lc-btn sm primary">{{ wdBusy ? '处理中...' : '立即备份' }}</span>
+            </button>
+
+            <button class="pref-action-row" :disabled="wdBusy" @click="openWebDavRestoreDialog">
+              <div class="par-text">
+                <strong>恢复（从 WebDAV 恢复）</strong>
+                <span>读取 WebDAV 云端备份列表（兼容手机端阅读C 备份包），选择任意版本一键恢复</span>
+              </div>
+              <span class="lc-btn sm primary">{{ wdBusy ? '读取中...' : '从 WebDAV 恢复' }}</span>
+            </button>
+
+            <button class="pref-action-row" @click="exportBackup">
+              <div class="par-text">
+                <strong>导出本地备份</strong>
+                <span>导出兼容手机端阅读C 的 backupYYYY-MM-DD.zip 到本机</span>
+              </div>
+              <span class="lc-btn sm">导出 ZIP</span>
+            </button>
+
+            <button class="pref-action-row" @click="importBackup">
+              <div class="par-text">
+                <strong>从本地备份恢复</strong>
+                <span>选择本机已有阅读C / 阅读 3.0 备份 ZIP 恢复全部数据</span>
+              </div>
+              <span class="lc-btn sm">选择文件恢复</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 分组三：局域网 Web 服务与手机端迁移 -->
+        <div class="hub-card lc-surface">
+          <h3>局域网 Web 服务 / 手机端互通</h3>
+          <p class="ir-sub">从手机端阅读C Web 服务一键拉取书源与书架：</p>
+          <div class="chip-row" style="margin-bottom: 14px">
             <input
               v-model="phoneUrl"
               class="lc-input"
               style="max-width: 340px"
               placeholder="http://192.168.1.10:1122"
             />
-            <button class="lc-btn primary" @click="syncFromPhone">一键拉取手机端数据</button>
+            <button class="lc-btn primary" @click="syncFromPhone">拉取手机端数据</button>
           </div>
-        </div>
 
-        <div class="hub-card lc-surface">
-          <h3>Windows 端内置 Web 服务（手机端反向同步）</h3>
-          <p class="ir-sub">
-            启动后，手机端阅读C 可直接填写下方局域网地址同步 Windows 端的书架、书源与正文（兼容阅读 3.0 / C Web 协议）：
-          </p>
+          <p class="ir-sub">或者在 Windows 端启动 Web 服务，供手机端反向同步：</p>
           <div class="chip-row" style="margin-bottom: 10px">
-            <input
-              v-model.number="webPort"
-              type="number"
-              class="lc-input"
-              style="width: 110px"
-              placeholder="1122"
-            />
+            <input v-model.number="webPort" type="number" class="lc-input" style="width: 110px" placeholder="1122" />
             <button
               class="lc-btn"
               :class="{ primary: !webStatus.running, danger: webStatus.running }"
@@ -329,7 +350,7 @@
                 :checked="store.settings.webServerAutoStart"
                 @change="store.saveSettings({ webServerAutoStart: ($event.target as HTMLInputElement).checked })"
               />
-              <span>随应用启动自动开启</span>
+              <span>随软件启动自动开启</span>
             </label>
           </div>
           <div v-if="webStatus.running" class="upd-status-box">
@@ -337,6 +358,29 @@
             <div v-for="u in webStatus.urls" :key="u"><code>{{ u }}</code></div>
           </div>
         </div>
+
+        <!-- WebDAV 恢复选择弹窗（1:1 复刻阅读C 点击「恢复」后的备份文件选择器） -->
+        <GlassDialog v-model:open="wdRestoreDialogOpen" title="从 WebDAV 恢复备份" width="520px">
+          <div v-if="wdBusy" class="lc-empty" style="padding: 28px">正在拉取 WebDAV 云端备份列表...</div>
+          <div v-else-if="wdError" class="lc-empty" style="padding: 20px; color: var(--lc-danger)">
+            <div>{{ wdError }}</div>
+          </div>
+          <div v-else-if="wdFiles.length === 0" class="lc-empty" style="padding: 24px">
+            云端目录（{{ wdSub || 'legado' }}）下未找到 `.zip` 备份文件，请先检查子目录名或执行一次备份
+          </div>
+          <div v-else class="wd-list">
+            <div v-for="f in wdFiles" :key="f" class="item-row">
+              <span class="ir-main"><strong>{{ f }}</strong></span>
+              <button class="lc-btn sm primary" :disabled="wdBusy" @click="restoreWebDav(f)">
+                恢复此备份
+              </button>
+            </div>
+          </div>
+          <template #footer>
+            <button class="lc-btn" @click="importBackup">改用本地文件恢复</button>
+            <button class="lc-btn" @click="wdRestoreDialogOpen = false">关闭</button>
+          </template>
+        </GlassDialog>
       </section>
 
       <!-- ==================== 6. 软件内自动更新 ==================== -->
@@ -419,6 +463,7 @@ import { computed, onMounted, ref } from 'vue';
 import { ArrowLeft } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
 import { PRESET_HIGHLIGHT_RULES } from '../../shared/defaults';
+import GlassDialog from '@/components/GlassDialog.vue';
 import type {
   GlassEffectMode,
   HighlightRule,
@@ -441,6 +486,9 @@ const wdSub = ref(store.settings.webdavSubDir || 'legado');
 const wdUser = ref(store.settings.webdavUsername);
 const wdPass = ref(store.settings.webdavPassword);
 const wdFiles = ref<string[]>([]);
+const wdRestoreDialogOpen = ref(false);
+const wdBusy = ref(false);
+const wdError = ref('');
 const phoneUrl = ref(store.settings.phoneSyncUrl);
 const mirrorUrl = ref(store.settings.updateMirrorUrl);
 const webPort = ref(store.settings.webServerPort || 1122);
@@ -673,43 +721,59 @@ async function importBackup() {
   }
 }
 
-async function saveWebDav() {
+async function saveWebDavSilent() {
   await store.saveSettings({
     webdavUrl: wdUrl.value.trim(),
     webdavSubDir: wdSub.value.trim() || 'legado',
     webdavUsername: wdUser.value.trim(),
     webdavPassword: wdPass.value,
   });
+}
+
+async function saveWebDav() {
+  await saveWebDavSilent();
   store.toast('WebDAV 配置已保存', 'success');
 }
 
 async function uploadWebDav() {
-  await saveWebDav();
+  wdBusy.value = true;
+  await saveWebDavSilent();
   try {
     const res = await window.legado.webdavUploadBackup();
-    store.toast(`云备份成功：${res.fileName}`, 'success');
+    store.toast(`WebDAV 备份成功：${res.fileName}`, 'success');
   } catch (e) {
     store.toast((e as Error).message, 'error');
+  } finally {
+    wdBusy.value = false;
   }
 }
 
-async function listWebDavBackups() {
-  await saveWebDav();
+async function openWebDavRestoreDialog() {
+  wdRestoreDialogOpen.value = true;
+  wdBusy.value = true;
+  wdError.value = '';
+  wdFiles.value = [];
+  await saveWebDavSilent();
   try {
     wdFiles.value = await window.legado.webdavListBackups();
-    if (!wdFiles.value.length) store.toast('云端目录下暂无备份 ZIP');
   } catch (e) {
-    store.toast((e as Error).message, 'error');
+    wdError.value = (e as Error).message;
+  } finally {
+    wdBusy.value = false;
   }
 }
 
 async function restoreWebDav(fileName: string) {
+  wdBusy.value = true;
   try {
     const res = await window.legado.webdavRestoreBackup(fileName);
     await store.bootstrap();
-    store.toast(res.summary, 'success');
+    wdRestoreDialogOpen.value = false;
+    store.toast(res.summary, 'success', 3600);
   } catch (e) {
     store.toast((e as Error).message, 'error');
+  } finally {
+    wdBusy.value = false;
   }
 }
 
@@ -858,7 +922,60 @@ onMounted(async () => {
 }
 
 .wd-list {
-  margin-top: 10px;
+  margin-top: 4px;
+}
+
+.pref-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.backup-action-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.pref-action-row {
+  border: none;
+  border-bottom: 1px solid var(--lc-border);
+  background: transparent;
+  color: var(--lc-text);
+  padding: 12px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pref-action-row:last-child {
+  border-bottom: none;
+}
+
+.pref-action-row:hover {
+  background: var(--lc-accent-soft);
+  border-radius: 8px;
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+.par-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.par-text strong {
+  font-size: 14px;
+}
+
+.par-text span {
+  font-size: 12px;
+  color: var(--lc-text-muted);
 }
 
 .upd-status-box {

@@ -88,38 +88,8 @@
       </template>
     </GlassDialog>
 
-    <!-- 书源登录（支持 WebView 浏览器登录 + loginUi 动态表单） -->
-    <GlassDialog v-model:open="loginOpen" :title="`书源登录 · ${loginSource?.bookSourceName || ''}`" width="480px">
-      <div v-if="loginSource" class="login-body">
-        <p class="login-tip">
-          支持在内置 Chromium 窗口完成网页登录并自动保存 Cookie，或直接填写书源自定义 loginUi 表单。
-        </p>
-        <button v-if="loginSource.loginUrl" class="lc-btn primary" @click="openLoginBrowser">
-          打开内置浏览器登录（自动持久化 Cookie）
-        </button>
-
-        <div v-if="loginUiRows.length > 0" class="login-ui-list">
-          <div v-for="row in loginUiRows" :key="row.name" class="lui-row">
-            <template v-if="row.type === 'button'">
-              <button class="lc-btn" @click="runLoginUiAction(row.action || '')">{{ row.name }}</button>
-            </template>
-            <template v-else>
-              <label class="lui-field">
-                <span>{{ row.name }}</span>
-                <input
-                  v-model="loginFormValues[row.name]"
-                  :type="row.type === 'password' ? 'password' : 'text'"
-                  class="lc-input"
-                />
-              </label>
-            </template>
-          </div>
-        </div>
-      </div>
-      <template #footer>
-        <button class="lc-btn" @click="loginOpen = false">关闭</button>
-      </template>
-    </GlassDialog>
+    <!-- 1:1 原版书源登录弹窗（支持 loginUi Flexbox、loginUrl JS、内置浏览器确认回传、源变量） -->
+    <SourceLoginDialog v-model:open="loginOpen" :source="loginSource" />
 
     <!-- 书源全链路调试器（搜索 -> 详情 -> 目录 -> 首章正文实测） -->
     <GlassDialog v-model:open="debugOpen" :title="`书源调试 · ${debugSource?.bookSourceName || ''}`" width="600px">
@@ -153,11 +123,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, ref } from 'vue';
 import { ArrowLeft, Database } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
-import type { BookSource, RowUi } from '../../shared/types';
+import type { BookSource } from '../../shared/types';
 import GlassDialog from '@/components/GlassDialog.vue';
+import SourceLoginDialog from '@/components/SourceLoginDialog.vue';
 
 const store = useAppStore();
 const TYPE_NAMES: Record<number, string> = { 0: '文本', 1: '有声', 2: '漫画', 3: '文件', 4: '视频' };
@@ -173,8 +144,6 @@ const editorJson = ref('');
 
 const loginOpen = ref(false);
 const loginSource = ref<BookSource | null>(null);
-const loginUiRows = ref<RowUi[]>([]);
-const loginFormValues = reactive<Record<string, string>>({});
 
 const debugOpen = ref(false);
 const debugSource = ref<BookSource | null>(null);
@@ -304,34 +273,7 @@ async function saveEditedSource() {
 
 function openLogin(src: BookSource) {
   loginSource.value = src;
-  loginUiRows.value = [];
-  if (src.loginUi) {
-    try {
-      loginUiRows.value = JSON.parse(src.loginUi) as RowUi[];
-    } catch {
-      loginUiRows.value = [];
-    }
-  }
   loginOpen.value = true;
-}
-
-async function openLoginBrowser() {
-  if (!loginSource.value?.loginUrl) return;
-  const res = await window.legado.openSourceLoginBrowser(
-    loginSource.value.loginUrl,
-    `登录 - ${loginSource.value.bookSourceName}`,
-  );
-  store.toast(res.cookies ? '登录窗口已关闭，Cookie 已持久化' : '登录窗口已关闭', 'success');
-}
-
-async function runLoginUiAction(actionJs: string) {
-  if (!loginSource.value || !actionJs) return;
-  const res = await window.legado.runSourceLoginAction(
-    loginSource.value.bookSourceUrl,
-    actionJs,
-    { ...loginFormValues },
-  );
-  store.toast(res.output || (res.ok ? '执行完成' : '执行失败'), res.ok ? 'success' : 'error');
 }
 
 function openDebugger(src: BookSource) {
