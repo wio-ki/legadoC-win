@@ -1,0 +1,784 @@
+import type {
+  AudioTextFusionMeta,
+  AudioTextOverlayInsertion,
+  Book,
+  BookChapter,
+  BookSource,
+  ReplaceRule,
+  ReviewBubble,
+  SearchResultBook,
+} from '../../shared/types';
+import { BookType, mediaTypeFromBookType } from '../../shared/types';
+import {
+  buildUrlSpec,
+  evalEmbeddedJs,
+  evaluateElementsRule,
+  evaluateStringRule,
+  executeNetworkRequest,
+  htmlToCleanText,
+  resolveUrl,
+  type RuleContext,
+} from './ruleParser';
+import { fetchWithWebView } from './webViewFetcher';
+import type { LegadoStore } from '../store';
+import log from '../logger';
+
+export interface ExploreCategory {
+  title: string;
+  url: string;
+}
+
+export interface ParsedChapterParagraph {
+  index: number;
+  text: string;
+  images: string[];
+  bubbles: ReviewBubble[];
+  rawUseHtml?: string;
+}
+
+export class BookSourceEngine {
+  constructor(private store: LegadoStore) {}
+
+  private bookTypeFromSource(source: BookSource): number {
+    switch (source.bookSourceType) {
+      case 1:
+        return BookType.audio;
+      case 2:
+        return BookType.image;
+      case 3:
+        return BookType.webFile;
+      case 4:
+        return BookType.video;
+      default:
+        return BookType.text;
+    }
+  }
+
+  /** 并发搜书 + 按书名+作者聚合多源候选 */
+  async searchBooks(
+    keyword: string,
+    opts: { sourceUrls?: string[]; page?: number; concurrency?: number } = {},
+  ): Promise<SearchResultBook[]> {
+    const page = opts.page ?? 1;
+    const concurrency = opts.concurrency ?? 8;
+    const allSources = this.store
+      .getBookSources()
+      .filter((s) => s.enabled && s.searchUrl && s.ruleSearch?.bookList);
+
+    const targets = opts.sourceUrls?.length
+      ? allSources.filter((s) => opts.sourceUrls!.includes(s.bookSourceUrl))
+      : allSources.sort((a, b) => (b.weight || 0) - (a.weight || 0));
+
+    const results: SearchResultBook[] = [];
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < targets.length) {
+        const idx = cursor++;
+        const source = targets[idx];
+        try {
+          const found = await this.searchSingleSource(source, keyword, page);
+          results.push(...found);
+        } catch (e) {
+          log.warn(`[search] ${source.bookSourceName} failed:`, (e as Error).message);
+        }
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(concurrency, targets.length) }, () => worker());
+    await Promise.all(workers);
+
+    // Aggregate same name + author while keeping all origins
+    const grouped = new Map<string, SearchResultBook>();
+    for (const item of results) {
+      const key = `${item.name.trim().toLowerCase()}__${item.author.trim().toLowerCase()}__${item.mediaType}`;
+      const existing = grouped.get(key);
+      if (!existing) {
+        grouped.set(key, { ...item, origins: [item] });
+      } else {
+        if (!existing.origins) existing.origins = [existing];
+        if (!existing.origins.some((o) => o.origin === item.origin && o.bookUrl === item.bookUrl)) {
+          existing.origins.push(item);
+        }
+        if (!existing.coverUrl && item.coverUrl) existing.coverUrl = item.coverUrl;
+        if (!existing.intro && item.intro) existing.intro = item.intro;
+      }
+    }
+
+    return Array.from(grouped.values()).sort((a, b) => {
+      const aExact = a.name.toLowerCase() === keyword.trim().toLowerCase() ? 1 : 0;
+      const bExact = b.name.toLowerCase() === keyword.trim().toLowerCase() ? 1 : 0;
+      if (aExact !== bExact) return bExact - aExact;
+      return (b.origins?.length || 1) - (a.origins?.length || 1);
+    });
+  }
+
+  async searchSingleSource(
+    source: BookSource,
+    keyword: string,
+    page = 1,
+  ): Promise<SearchResultBook[]> {
+    if (!source.searchUrl || !source.ruleSearch?.bookList) return [];
+    const ctx: RuleContext = {
+      baseUrl: source.bookSourceUrl,
+      source,
+      variables: {},
+      store: this.store,
+    };
+    const spec = buildUrlSpec(source.searchUrl, ctx, { key: keyword, page });
+    const { body, finalUrl } = await executeNetworkRequest(spec, ctx);
+    ctx.baseUrl = finalUrl;
+
+    const elements = evaluateElementsRule(body, source.ruleSearch.bookList, ctx);
+    const out: SearchResultBook[] = [];
+    const rule = source.ruleSearch;
+    const bType = this.bookTypeFromSource(source);
+
+    for (const el of elements) {
+      const name = evaluateStringRule(el, rule.name, ctx).trim();
+      if (!name) continue;
+      const author = evaluateStringRule(el, rule.author, ctx).replace(/^作者[:：]\s*/, '').trim();
+      const rawUrl = evaluateStringRule(el, rule.bookUrl, ctx);
+      const bookUrl = rawUrl ? resolveUrl(finalUrl, rawUrl) : finalUrl;
+      const rawCover = evaluateStringRule(el, rule.coverUrl, ctx);
+      const coverUrl = rawCover ? resolveUrl(finalUrl, rawCover) : undefined;
+      out.push({
+        bookUrl,
+        origin: source.bookSourceUrl,
+        originName: source.bookSourceName,
+        name,
+        author,
+        kind: evaluateStringRule(el, rule.kind, ctx),
+        coverUrl,
+        intro: evaluateStringRule(el, rule.intro, ctx),
+        latestChapterTitle: evaluateStringRule(el, rule.lastChapter, ctx),
+        wordCount: evaluateStringRule(el, rule.wordCount, ctx),
+        type: bType,
+        mediaType: mediaTypeFromBookType(bType),
+      });
+    }
+    return out;
+  }
+
+  /** 解析书源发现分类 exploreUrl（支持 JSON 数组 / `标题::URL` 文本行 / `@js:` 动态生成） */
+  parseExploreCategories(source: BookSource): ExploreCategory[] {
+    let raw = (source.exploreUrl || '').trim();
+    if (!raw) return [];
+    const ctx: RuleContext = {
+      baseUrl: source.bookSourceUrl,
+      source,
+      variables: {},
+      store: this.store,
+    };
+    if (raw.startsWith('@js:') || raw.includes('<js>')) {
+      raw = String(evalEmbeddedJs(raw, '', ctx) ?? '');
+    }
+
+    // Try JSON array format: [{title, url, style}, ...]
+    if (raw.trim().startsWith('[')) {
+      try {
+        const arr = JSON.parse(raw) as Array<{ title?: string; url?: string }>;
+        return arr
+          .filter((x) => x && x.title && x.url)
+          .map((x) => ({ title: String(x.title), url: String(x.url) }));
+      } catch {
+        // fallback to line format
+      }
+    }
+
+    const cats: ExploreCategory[] = [];
+    for (const line of raw.split(/\r?\n|&&/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const sep = trimmed.indexOf('::');
+      if (sep > 0) {
+        const title = trimmed.slice(0, sep).trim();
+        const url = trimmed.slice(sep + 2).trim();
+        if (title && url) cats.push({ title, url });
+      }
+    }
+    return cats;
+  }
+
+  async fetchExploreBooks(
+    source: BookSource,
+    exploreUrl: string,
+    page = 1,
+  ): Promise<SearchResultBook[]> {
+    const rule = source.ruleExplore?.bookList ? source.ruleExplore : source.ruleSearch;
+    if (!rule?.bookList) return [];
+    const ctx: RuleContext = {
+      baseUrl: source.bookSourceUrl,
+      source,
+      variables: {},
+      store: this.store,
+    };
+    const spec = buildUrlSpec(exploreUrl, ctx, { page });
+    const { body, finalUrl } = await executeNetworkRequest(spec, ctx);
+    ctx.baseUrl = finalUrl;
+
+    const elements = evaluateElementsRule(body, rule.bookList, ctx);
+    const out: SearchResultBook[] = [];
+    const bType = this.bookTypeFromSource(source);
+
+    for (const el of elements) {
+      const name = evaluateStringRule(el, rule.name, ctx).trim();
+      if (!name) continue;
+      const rawUrl = evaluateStringRule(el, rule.bookUrl, ctx);
+      const bookUrl = rawUrl ? resolveUrl(finalUrl, rawUrl) : finalUrl;
+      const rawCover = evaluateStringRule(el, rule.coverUrl, ctx);
+      out.push({
+        bookUrl,
+        origin: source.bookSourceUrl,
+        originName: source.bookSourceName,
+        name,
+        author: evaluateStringRule(el, rule.author, ctx).replace(/^作者[:：]\s*/, '').trim(),
+        kind: evaluateStringRule(el, rule.kind, ctx),
+        coverUrl: rawCover ? resolveUrl(finalUrl, rawCover) : undefined,
+        intro: evaluateStringRule(el, rule.intro, ctx),
+        latestChapterTitle: evaluateStringRule(el, rule.lastChapter, ctx),
+        wordCount: evaluateStringRule(el, rule.wordCount, ctx),
+        type: bType,
+        mediaType: mediaTypeFromBookType(bType),
+      });
+    }
+    return out;
+  }
+
+  async fetchBookInfo(book: Book): Promise<Book> {
+    if (book.origin === 'loc_book') return book;
+    const source = this.store.getBookSource(book.origin);
+    if (!source) throw new Error(`找不到书源: ${book.origin}`);
+
+    const ctx: RuleContext = {
+      baseUrl: book.bookUrl,
+      source,
+      book,
+      variables: {},
+      store: this.store,
+    };
+    const spec = buildUrlSpec(book.bookUrl, ctx);
+    const { body, finalUrl } = await executeNetworkRequest(spec, ctx);
+    ctx.baseUrl = finalUrl;
+
+    let workBody = body;
+    const rule = source.ruleBookInfo;
+    if (rule?.init) {
+      const initRes = evaluateStringRule(body, rule.init, ctx);
+      if (initRes) workBody = initRes;
+    }
+
+    const updated: Book = { ...book };
+    if (rule) {
+      const name = evaluateStringRule(workBody, rule.name, ctx);
+      if (name) updated.name = name;
+      const author = evaluateStringRule(workBody, rule.author, ctx);
+      if (author) updated.author = author.replace(/^作者[:：]\s*/, '');
+      const intro = evaluateStringRule(workBody, rule.intro, ctx);
+      if (intro) updated.intro = htmlToCleanText(intro);
+      const kind = evaluateStringRule(workBody, rule.kind, ctx);
+      if (kind) updated.kind = kind;
+      const lastChapter = evaluateStringRule(workBody, rule.lastChapter, ctx);
+      if (lastChapter) updated.latestChapterTitle = lastChapter;
+      const wordCount = evaluateStringRule(workBody, rule.wordCount, ctx);
+      if (wordCount) updated.wordCount = wordCount;
+      const rawCover = evaluateStringRule(workBody, rule.coverUrl, ctx);
+      if (rawCover) updated.coverUrl = resolveUrl(finalUrl, rawCover);
+      const rawToc = evaluateStringRule(workBody, rule.tocUrl, ctx);
+      if (rawToc) updated.tocUrl = resolveUrl(finalUrl, rawToc);
+    }
+    if (!updated.tocUrl) updated.tocUrl = finalUrl;
+    updated.lastCheckTime = Date.now();
+    this.store.saveBook(updated);
+    return updated;
+  }
+
+  async fetchChapters(book: Book): Promise<BookChapter[]> {
+    if (book.origin === 'loc_book') return this.store.getChapters(book.bookUrl);
+    const source = this.store.getBookSource(book.origin);
+    if (!source || !source.ruleToc?.chapterList) {
+      throw new Error(`书源 ${book.originName} 缺少目录规则`);
+    }
+
+    let currentBook = book;
+    if (!currentBook.tocUrl) {
+      currentBook = await this.fetchBookInfo(book);
+    }
+
+    const chapters: BookChapter[] = [];
+    const seenUrls = new Set<string>();
+    let nextUrl: string | null = currentBook.tocUrl || currentBook.bookUrl;
+    let pageGuard = 0;
+
+    while (nextUrl && pageGuard < 30 && !seenUrls.has(nextUrl)) {
+      seenUrls.add(nextUrl);
+      pageGuard++;
+      const ctx: RuleContext = {
+        baseUrl: nextUrl,
+        source,
+        book: currentBook,
+        variables: {},
+        store: this.store,
+      };
+      const spec = buildUrlSpec(nextUrl, ctx);
+      const { body, finalUrl } = await executeNetworkRequest(spec, ctx);
+      ctx.baseUrl = finalUrl;
+
+      let workBody = body;
+      if (source.ruleToc.preUpdateJs) {
+        const pre = evalEmbeddedJs(source.ruleToc.preUpdateJs, workBody, ctx);
+        if (typeof pre === 'string' && pre.trim()) workBody = pre;
+      }
+
+      const reverse = source.ruleToc.chapterList.startsWith('-');
+      const listRule = reverse ? source.ruleToc.chapterList.slice(1) : source.ruleToc.chapterList;
+      let items = evaluateElementsRule(workBody, listRule, ctx);
+      if (reverse) items = items.reverse();
+
+      for (const el of items) {
+        const title = evaluateStringRule(el, source.ruleToc.chapterName, ctx).trim();
+        const rawUrl = evaluateStringRule(el, source.ruleToc.chapterUrl, ctx).trim();
+        if (!title) continue;
+        const chUrl = rawUrl ? resolveUrl(finalUrl, rawUrl) : `${finalUrl}#ch-${chapters.length}`;
+        const isVolume = source.ruleToc.isVolume
+          ? Boolean(evaluateStringRule(el, source.ruleToc.isVolume, ctx))
+          : false;
+        chapters.push({
+          url: chUrl,
+          title,
+          bookUrl: currentBook.bookUrl,
+          baseUrl: finalUrl,
+          index: chapters.length,
+          isVolume,
+        });
+      }
+
+      if (source.ruleToc.nextTocUrl) {
+        const rawNext = evaluateStringRule(workBody, source.ruleToc.nextTocUrl, ctx).trim();
+        nextUrl = rawNext ? resolveUrl(finalUrl, rawNext) : null;
+      } else {
+        nextUrl = null;
+      }
+    }
+
+    if (chapters.length > 0) {
+      this.store.saveChapters(currentBook.bookUrl, chapters);
+      const prevCount = currentBook.totalChapterNum || 0;
+      currentBook.totalChapterNum = chapters.length;
+      currentBook.latestChapterTitle = chapters[chapters.length - 1].title;
+      currentBook.latestChapterTime = Date.now();
+      currentBook.lastCheckTime = Date.now();
+      currentBook.lastCheckCount = Math.max(0, chapters.length - prevCount);
+      this.store.saveBook(currentBook);
+    }
+    return chapters;
+  }
+
+  async fetchChapterContent(
+    book: Book,
+    chapter: BookChapter,
+    forceRefresh = false,
+  ): Promise<{ rawContent: string; cleanText: string; audioUrl?: string; paragraphs: ParsedChapterParagraph[] }> {
+    const cached = !forceRefresh ? this.store.getChapterContent(book.bookUrl, chapter.index) : null;
+    if (cached !== null) {
+      return this.postProcessChapter(book, chapter, cached);
+    }
+
+    if (book.origin === 'loc_book') {
+      return this.postProcessChapter(book, chapter, '（本地章节内容缺失）');
+    }
+
+    const source = this.store.getBookSource(book.origin);
+    if (!source || !source.ruleContent?.content) {
+      throw new Error(`书源 ${book.originName} 缺少正文规则`);
+    }
+
+    const parts: string[] = [];
+    let nextUrl: string | null = chapter.url;
+    const seen = new Set<string>();
+    let audioUrl: string | undefined;
+    let pageGuard = 0;
+
+    while (nextUrl && pageGuard < 20 && !seen.has(nextUrl)) {
+      seen.add(nextUrl);
+      pageGuard++;
+      const ctx: RuleContext = {
+        baseUrl: nextUrl,
+        source,
+        book,
+        chapter,
+        variables: {},
+        store: this.store,
+      };
+      const spec = buildUrlSpec(nextUrl, ctx);
+      let body = '';
+      let finalUrl = spec.url;
+
+      if (source.ruleContent.webJs || source.ruleContent.sourceRegex || spec.webView) {
+        const wv = await fetchWithWebView({
+          url: spec.url,
+          headers: spec.headers,
+          webJs: source.ruleContent.webJs || spec.webJs,
+          sourceRegex: source.ruleContent.sourceRegex,
+        });
+        body = wv.jsResult || wv.html;
+        finalUrl = wv.finalUrl;
+        if (wv.matchedResourceUrl) audioUrl = wv.matchedResourceUrl;
+      } else {
+        const res = await executeNetworkRequest(spec, ctx);
+        body = res.body;
+        finalUrl = res.finalUrl;
+      }
+
+      ctx.baseUrl = finalUrl;
+      let segment = evaluateStringRule(body, source.ruleContent.content, ctx);
+
+      // Apply source-level replaceRegex
+      if (source.ruleContent.replaceRegex && segment) {
+        const segs = source.ruleContent.replaceRegex.split('##');
+        if (segs[0]) {
+          try {
+            segment = segment.replace(new RegExp(segs[0], 'gm'), segs[1] ?? '');
+          } catch {
+            // ignore bad source regex
+          }
+        }
+      }
+
+      // If audio source returned a direct media URL
+      if (book.mediaType === 1 && /^https?:\/\/.+\.(mp3|m4a|aac|ogg|wav|m3u8)/i.test(segment.trim())) {
+        audioUrl = segment.trim();
+      }
+
+      if (segment) parts.push(segment);
+
+      if (source.ruleContent.nextContentUrl) {
+        const rawNext = evaluateStringRule(body, source.ruleContent.nextContentUrl, ctx).trim();
+        nextUrl = rawNext ? resolveUrl(finalUrl, rawNext) : null;
+      } else {
+        nextUrl = null;
+      }
+    }
+
+    const joined = parts.join('\n');
+    const finalContent = audioUrl && !joined.includes(audioUrl) ? `[AUDIO_URL]${audioUrl}\n${joined}` : joined;
+    this.store.saveChapterContent(book.bookUrl, chapter.index, finalContent);
+    return this.postProcessChapter(book, chapter, finalContent);
+  }
+
+  /** 对正文执行全局替换净化规则、提取段评气泡、以及合并阅读C「书源融合」有声字幕评论 overlay */
+  postProcessChapter(
+    book: Book,
+    chapter: BookChapter,
+    rawContent: string,
+  ): { rawContent: string; cleanText: string; audioUrl?: string; paragraphs: ParsedChapterParagraph[] } {
+    let working = rawContent;
+    let audioUrl: string | undefined;
+
+    const audioMatch = working.match(/^\[AUDIO_URL\](.+)\r?\n?/);
+    if (audioMatch) {
+      audioUrl = audioMatch[1].trim();
+      working = working.slice(audioMatch[0].length);
+    }
+
+    // Apply user ReplaceRules (if enabled on book)
+    if (book.readConfig?.useReplaceRule !== false) {
+      working = this.applyReplaceRules(working, book, false);
+    }
+
+    // Merge AudioTextFusion overlay bubbles if present in chapter.variable
+    let fusionMeta: AudioTextFusionMeta | null = null;
+    if (chapter.variable) {
+      try {
+        const v = JSON.parse(chapter.variable) as { audioTextFusion?: AudioTextFusionMeta };
+        if (v.audioTextFusion) fusionMeta = v.audioTextFusion;
+      } catch {
+        // ignore
+      }
+    }
+
+    const clean = htmlToCleanText(working);
+    const lines = clean.split('\n').filter((l) => l.trim().length > 0);
+    const paragraphs: ParsedChapterParagraph[] = lines.map((rawLine, idx) => {
+      const bubbles: ReviewBubble[] = [];
+      const images: string[] = [];
+      let rawUseHtml: string | undefined;
+
+      // Extract <usehtml>...</usehtml>
+      let line = rawLine.replace(/<usehtml>([\s\S]*?)<\/usehtml>/gi, (_m, inner: string) => {
+        rawUseHtml = inner;
+        const clickMatch = inner.match(/href=["']([^"']+)["']|data-url=["']([^"']+)["']/i);
+        const countMatch = inner.match(/>(\d+)</);
+        bubbles.push({
+          id: `usehtml-${idx}-${bubbles.length}`,
+          paragraphIndex: idx,
+          count: countMatch ? parseInt(countMatch[1], 10) : 0,
+          clickUrl: clickMatch?.[1] || clickMatch?.[2],
+          rawHtml: inner,
+          sourceBookUrl: book.bookUrl,
+          sourceChapterUrl: chapter.url,
+          protocol: 'webview',
+        });
+        return '';
+      });
+
+      // Extract <img ...> (distinguish review bubble img vs normal illustration/manga img)
+      line = line.replace(
+        /<img\b[^>]*src=(?:'([^']+)'|"([^"]*(?:,\{[^}]*\})?[^"]*)")[^>]*>/gi,
+        (_m, sSingle: string, sDouble: string) => {
+          const src = sSingle || sDouble || '';
+        const jsonIdx = src.indexOf(',{');
+        if (jsonIdx > 0 || src.includes('idea_comment') || src.startsWith('data:image/svg+xml')) {
+          let clickUrl: string | undefined;
+          let count = 0;
+          if (jsonIdx > 0) {
+            try {
+              const meta = JSON.parse(src.slice(jsonIdx + 1)) as { click?: string; count?: number };
+              clickUrl = meta.click;
+              if (typeof meta.count === 'number') count = meta.count;
+            } catch {
+              // ignore
+            }
+          }
+          // Parse SVG count if present
+          const decodedSvg = src.startsWith('data:image/svg+xml') ? decodeURIComponent(src) : '';
+          const svgNum = decodedSvg.match(/>(\d+)<\/text>/i);
+          if (svgNum) count = parseInt(svgNum[1], 10);
+
+          bubbles.push({
+            id: `bubble-${idx}-${bubbles.length}`,
+            paragraphIndex: idx,
+            count,
+            clickUrl,
+            sourceBookUrl: book.bookUrl,
+            sourceChapterUrl: chapter.url,
+            protocol: clickUrl?.includes('idea_comment') ? 'idea_comment' : 'webview',
+          });
+          return '';
+        }
+        images.push(src);
+        return '';
+      });
+
+      return {
+        index: idx,
+        text: line.trim(),
+        images,
+        bubbles,
+        rawUseHtml,
+      };
+    });
+
+    // Inject fused review bubbles onto matching lyric/text paragraphs without mutating stored content
+    if (fusionMeta?.insertions?.length) {
+      for (const ins of fusionMeta.insertions) {
+        let seenOcc = 0;
+        for (const p of paragraphs) {
+          if (p.text.includes(ins.anchor)) {
+            if (seenOcc === ins.occurrence) {
+              p.bubbles.push({
+                id: `fused-${p.index}-${p.bubbles.length}`,
+                paragraphIndex: p.index,
+                count: ins.count ?? 0,
+                clickUrl: ins.clickUrl,
+                rawHtml: ins.payload,
+                sourceBookUrl: ins.textBookUrl,
+                sourceChapterUrl: ins.textChapterUrl,
+                protocol: ins.clickUrl?.includes('idea_comment') ? 'idea_comment' : 'webview',
+              });
+              break;
+            }
+            seenOcc++;
+          }
+        }
+      }
+    }
+
+    return {
+      rawContent: working,
+      cleanText: paragraphs.map((p) => p.text).filter(Boolean).join('\n'),
+      audioUrl,
+      paragraphs,
+    };
+  }
+
+  applyReplaceRules(text: string, book: Book, isTitle: boolean): string {
+    const rules = this.store
+      .getReplaceRules()
+      .filter((r) => r.isEnabled && (isTitle ? r.scopeTitle : r.scopeContent))
+      .sort((a, b) => a.order - b.order);
+
+    let out = text;
+    for (const rule of rules) {
+      if (!this.matchesScope(rule, book)) continue;
+      try {
+        if (rule.isRegex) {
+          out = out.replace(new RegExp(rule.pattern, 'gm'), rule.replacement);
+        } else {
+          out = out.split(rule.pattern).join(rule.replacement);
+        }
+      } catch {
+        // ignore invalid regex
+      }
+    }
+    return out;
+  }
+
+  private matchesScope(rule: ReplaceRule, book: Book): boolean {
+    if (rule.excludeScope && rule.excludeScope.trim()) {
+      const excl = rule.excludeScope.split(',').map((s) => s.trim()).filter(Boolean);
+      if (excl.some((e) => e === book.name || e === book.origin)) return false;
+    }
+    if (!rule.scope || !rule.scope.trim()) return true;
+    const scopes = rule.scope.split(',').map((s) => s.trim()).filter(Boolean);
+    return scopes.some((s) => s === book.name || s === book.origin || book.name.includes(s));
+  }
+
+  /**
+   * 阅读C 独有能力：书源融合（AudioTextFusion）
+   * 将 1 本有声书与 1 本文本书的已缓存章节做两层匹配（章节标题归一化+区间章节号 -> 段落锚点+出现次序），
+   * 提取文本书评论气泡以 overlay 写入有声章节 variable["audioTextFusion"]，不污染原正文/字幕。
+   */
+  fuseAudioAndTextBooks(
+    audioBookUrl: string,
+    textBookUrl: string,
+  ): { matchedChapters: number; fusedBubbles: number } {
+    const audioBook = this.store.getBook(audioBookUrl);
+    const textBook = this.store.getBook(textBookUrl);
+    if (!audioBook || !textBook) throw new Error('找不到要融合的书籍');
+
+    const audioChapters = this.store.getChapters(audioBookUrl);
+    const textChapters = this.store.getChapters(textBookUrl);
+    if (!audioChapters.length || !textChapters.length) {
+      throw new Error('请先确保两本书都已加载目录并缓存部分章节');
+    }
+
+    const normTitle = (t: string) =>
+      t
+        .replace(/第[零一二三四五六七八九十百千万0-9]+[章回节话]/g, '')
+        .replace(/[\s\-_:：()（）【】[\]]+/g, '')
+        .toLowerCase();
+
+    let matchedChapters = 0;
+    let fusedBubbles = 0;
+
+    for (let i = 0; i < audioChapters.length; i++) {
+      const aCh = audioChapters[i];
+      const aContent = this.store.getChapterContent(audioBookUrl, aCh.index);
+      if (!aContent) continue;
+
+      // Match text chapter by normalized title or fallback to same index
+      const targetNorm = normTitle(aCh.title);
+      let tCh = textChapters.find((c) => targetNorm && normTitle(c.title) === targetNorm);
+      if (!tCh && i < textChapters.length) tCh = textChapters[i];
+      if (!tCh) continue;
+
+      const tContent = this.store.getChapterContent(textBookUrl, tCh.index);
+      if (!tContent) continue;
+
+      const parsedText = this.postProcessChapter(textBook, tCh, tContent);
+      const insertions: AudioTextOverlayInsertion[] = [];
+      const seenAnchor = new Map<string, number>();
+
+      for (const p of parsedText.paragraphs) {
+        if (!p.bubbles.length || p.text.length < 4) continue;
+        const anchor = p.text.slice(0, Math.min(14, p.text.length));
+        const occ = seenAnchor.get(anchor) ?? 0;
+        seenAnchor.set(anchor, occ + 1);
+
+        for (const b of p.bubbles) {
+          insertions.push({
+            anchor,
+            occurrence: occ,
+            payload: b.rawHtml || '',
+            textBookUrl,
+            textChapterUrl: tCh.url,
+            count: b.count,
+            clickUrl: b.clickUrl,
+          });
+          fusedBubbles++;
+        }
+      }
+
+      if (insertions.length > 0) {
+        let varObj: Record<string, unknown> = {};
+        try {
+          if (aCh.variable) varObj = JSON.parse(aCh.variable);
+        } catch {
+          varObj = {};
+        }
+        varObj.audioTextFusion = {
+          textBookUrl,
+          textBookName: textBook.name,
+          textChapterUrl: tCh.url,
+          textChapterTitle: tCh.title,
+          fusedAt: Date.now(),
+          insertions,
+        } satisfies AudioTextFusionMeta;
+        aCh.variable = JSON.stringify(varObj);
+        matchedChapters++;
+      }
+    }
+
+    this.store.saveChapters(audioBookUrl, audioChapters);
+    return { matchedChapters, fusedBubbles };
+  }
+
+  /** 取消有声书上的书源融合 overlay */
+  clearAudioTextFusion(audioBookUrl: string): number {
+    const chapters = this.store.getChapters(audioBookUrl);
+    let cleared = 0;
+    for (const ch of chapters) {
+      if (!ch.variable) continue;
+      try {
+        const obj = JSON.parse(ch.variable) as Record<string, unknown>;
+        if (obj.audioTextFusion) {
+          delete obj.audioTextFusion;
+          ch.variable = Object.keys(obj).length ? JSON.stringify(obj) : undefined;
+          cleared++;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    this.store.saveChapters(audioBookUrl, chapters);
+    return cleared;
+  }
+
+  /** 执行书源 loginUi 按钮动作 JS */
+  runSourceLoginAction(
+    source: BookSource,
+    actionJs: string,
+    formValues: Record<string, string>,
+  ): { ok: boolean; output: string } {
+    const ctx: RuleContext = {
+      baseUrl: source.bookSourceUrl,
+      source,
+      variables: { ...formValues },
+      store: this.store,
+    };
+    try {
+      const out = evalEmbeddedJs(actionJs, JSON.stringify(formValues), ctx, {
+        result: formValues,
+      });
+      return { ok: true, output: out === undefined ? '执行完成' : String(out) };
+    } catch (e) {
+      return { ok: false, output: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /** 从网址导入书源 JSON */
+  async importSourcesFromUrl(url: string): Promise<{ added: number; updated: number; total: number }> {
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36',
+      },
+    });
+    if (!res.ok) throw new Error(`下载书源失败: HTTP ${res.status}`);
+    const text = await res.text();
+    const parsed = JSON.parse(text);
+    const list: BookSource[] = Array.isArray(parsed) ? parsed : [parsed];
+    return this.store.saveBookSources(list);
+  }
+}

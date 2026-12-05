@@ -1,0 +1,143 @@
+<template>
+  <div class="app-shell">
+    <!-- 阅读C 官方壁纸背景层 -->
+    <div
+      v-if="store.wallpaperUrl && store.subPage !== 'reader'"
+      class="wallpaper-layer"
+      :style="{ backgroundImage: `url('${store.wallpaperUrl}')` }"
+    />
+
+    <TitleBar />
+
+    <div class="app-body" :class="{ 'has-sidebar': showNav && store.settings.navLayoutMode === 'sidebar' }">
+      <GlassNavShell v-if="showNav" />
+
+      <main class="main-stage">
+        <template v-if="!store.ready">
+          <div class="lc-empty" style="height: 100%">
+            <img src="/icon.png" alt="阅读C" style="width: 64px; height: 64px; border-radius: 16px" />
+            <div>正在初始化 阅读C 桌面端...</div>
+          </div>
+        </template>
+
+        <!-- 子页面（阅读器 / 搜索 / 书源 / AI / 设置中心） -->
+        <ReaderView v-else-if="store.subPage === 'reader'" />
+        <SearchView v-else-if="store.subPage === 'search'" />
+        <SourcesView v-else-if="store.subPage === 'sources'" />
+        <AiCenterView v-else-if="store.subPage === 'ai_center'" />
+        <SettingsHubView v-else-if="store.subPage" />
+
+        <!-- 6 大主标签页 -->
+        <ShelfView v-else-if="store.activeTab === 'bookshelf'" />
+        <HomepageView v-else-if="store.activeTab === 'homepage'" />
+        <DiscoverView v-else-if="store.activeTab === 'discovery'" />
+        <RssView v-else-if="store.activeTab === 'rss'" />
+        <ReadRecordView v-else-if="store.activeTab === 'read_record'" />
+        <MyView v-else />
+      </main>
+    </div>
+
+    <UpdateBanner />
+
+    <!-- 全局玻璃 Toast 通知 -->
+    <div class="toast-stack" aria-live="polite">
+      <div
+        v-for="t in store.toasts"
+        :key="t.id"
+        class="toast-pill lc-glass-pill"
+        :class="t.kind"
+      >
+        {{ t.text }}
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted } from 'vue';
+import { useAppStore } from '@/stores/appStore';
+import TitleBar from '@/components/TitleBar.vue';
+import GlassNavShell from '@/components/GlassNavShell.vue';
+import UpdateBanner from '@/components/UpdateBanner.vue';
+import ShelfView from '@/views/ShelfView.vue';
+import HomepageView from '@/views/HomepageView.vue';
+import DiscoverView from '@/views/DiscoverView.vue';
+import RssView from '@/views/RssView.vue';
+import ReadRecordView from '@/views/ReadRecordView.vue';
+import MyView from '@/views/MyView.vue';
+import SearchView from '@/views/SearchView.vue';
+import SourcesView from '@/views/SourcesView.vue';
+import AiCenterView from '@/views/AiCenterView.vue';
+import SettingsHubView from '@/views/SettingsHubView.vue';
+import ReaderView from '@/views/ReaderView.vue';
+
+const store = useAppStore();
+const showNav = computed(() => store.ready && !store.subPage);
+
+onMounted(() => {
+  store.bootstrap();
+});
+</script>
+
+<style scoped>
+.app-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.wallpaper-layer {
+  position: fixed;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  opacity: 0.42;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.app-body {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.main-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+
+.toast-stack {
+  position: fixed;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast-pill {
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.toast-pill.success {
+  color: var(--lc-success);
+}
+
+.toast-pill.error {
+  color: var(--lc-danger);
+}
+</style>

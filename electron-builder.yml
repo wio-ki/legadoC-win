@@ -1,0 +1,38 @@
+appId: io.legado.app.c.win
+productName: 阅读C
+copyright: Copyright © 2026 wio-ki (Port of CCSSNE/legadoC)
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+asar: true
+compression: normal
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: LegadoC-Win-${version}-${arch}-${ext}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 阅读C
+  deleteAppDataOnUninstall: false
+  artifactName: LegadoC-Win-Setup-${version}-x64.exe
+portable:
+  artifactName: LegadoC-Win-Portable-${version}-x64.exe
+publish:
+  - provider: github
+    owner: wio-ki
+    repo: legadoC-win
+    releaseType: release

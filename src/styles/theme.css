@@ -1,0 +1,373 @@
+/* 阅读C Windows 桌面版 · 液态玻璃 UI 内核（严格对齐 legadoC ThemeStore / UiCorner / SurfaceStyle + Modern Web Guidance） */
+
+:root {
+  color-scheme: light dark;
+
+  /* 主题色与表面语义（默认日间） */
+  --lc-primary: #f1f2f6;
+  --lc-accent: #0a84ff;
+  --lc-accent-soft: color-mix(in srgb, var(--lc-accent) 14%, transparent);
+  --lc-danger: #e53935;
+  --lc-success: #22a06b;
+  --lc-warn: #d97706;
+
+  --lc-bg: #f7f7fa;
+  --lc-card: #ffffff;
+  --lc-surface-rgb: 255, 255, 255;
+  --lc-glass-bar-rgb: 217, 230, 247;
+  --lc-glass-stroke: rgba(143, 168, 200, 0.42);
+  --lc-text: #1c1e24;
+  --lc-text-secondary: #5c6370;
+  --lc-text-muted: #8b93a1;
+  --lc-border: rgba(24, 34, 54, 0.09);
+
+  /* UiCorner & SurfaceStyle 动态参数（由 JS 根据 AppSettings 实时同步） */
+  --lc-corner-scale: 1;
+  --lc-radius-panel: calc(12px * var(--lc-corner-scale));
+  --lc-radius-action: calc(10px * var(--lc-corner-scale));
+  --lc-radius-pill: 999px;
+  --lc-surface-alpha: 0.72;
+  --lc-dialog-alpha: 0.78;
+  --lc-glass-blur: 18px;
+  --lc-dialog-blur: 24px;
+  --lc-bar-alpha: 0.68;
+
+  /* 滚动条与原生控件适配 */
+  --lc-scrollbar-thumb: rgba(100, 114, 138, 0.42);
+  --lc-scrollbar-track: transparent;
+  accent-color: var(--lc-accent);
+  scrollbar-color: var(--lc-scrollbar-thumb) var(--lc-scrollbar-track);
+  scrollbar-width: thin;
+
+  --lc-shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.06);
+  --lc-shadow-md: 0 10px 30px rgba(15, 23, 42, 0.12);
+  --lc-shadow-glass: 0 12px 34px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --lc-primary: #252528;
+  --lc-bg: #111113;
+  --lc-card: #1c1c1e;
+  --lc-surface-rgb: 28, 28, 32;
+  --lc-glass-bar-rgb: 31, 36, 44;
+  --lc-glass-stroke: rgba(142, 166, 200, 0.28);
+  --lc-text: #eef0f5;
+  --lc-text-secondary: #a1a8b5;
+  --lc-text-muted: #707785;
+  --lc-border: rgba(255, 255, 255, 0.09);
+  --lc-scrollbar-thumb: rgba(160, 174, 198, 0.36);
+  --lc-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+  --lc-shadow-md: 0 14px 36px rgba(0, 0, 0, 0.46);
+  --lc-shadow-glass: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+:root[data-theme='eink'] {
+  color-scheme: light;
+  --lc-primary: #ffffff;
+  --lc-accent: #000000;
+  --lc-bg: #ffffff;
+  --lc-card: #ffffff;
+  --lc-surface-rgb: 255, 255, 255;
+  --lc-glass-bar-rgb: 255, 255, 255;
+  --lc-glass-stroke: #111111;
+  --lc-text: #000000;
+  --lc-text-secondary: #222222;
+  --lc-text-muted: #555555;
+  --lc-border: #111111;
+  --lc-surface-alpha: 1;
+  --lc-dialog-alpha: 1;
+  --lc-glass-blur: 0px;
+  --lc-dialog-blur: 0px;
+  --lc-shadow-sm: none;
+  --lc-shadow-md: none;
+  --lc-shadow-glass: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: 'PingFang SC', 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
+  color: var(--lc-text);
+  background: var(--lc-bg);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* ==================== 液态玻璃 / 磨砂玻璃 / 纯色表面内核 ==================== */
+
+.lc-surface {
+  background: rgba(var(--lc-surface-rgb), var(--lc-surface-alpha));
+  backdrop-filter: blur(var(--lc-glass-blur)) saturate(1.35);
+  -webkit-backdrop-filter: blur(var(--lc-glass-blur)) saturate(1.35);
+  border: 1px solid var(--lc-border);
+  border-radius: var(--lc-radius-panel);
+  box-shadow: var(--lc-shadow-sm);
+}
+
+.lc-glass-pill {
+  background: rgba(var(--lc-glass-bar-rgb), var(--lc-bar-alpha));
+  backdrop-filter: blur(var(--lc-glass-blur)) saturate(1.65);
+  -webkit-backdrop-filter: blur(var(--lc-glass-blur)) saturate(1.65);
+  border: 1px solid var(--lc-glass-stroke);
+  border-radius: var(--lc-radius-pill);
+  box-shadow: var(--lc-shadow-glass);
+}
+
+:root[data-glass='solid'] .lc-surface,
+:root[data-glass='solid'] .lc-glass-pill,
+:root[data-glass='solid'] dialog.lc-dialog {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--lc-card);
+}
+
+/* ==================== 无头玻璃弹窗（严格遵循 legadoC ui-design-spec.md + Native <dialog>） ==================== */
+
+dialog.lc-dialog {
+  padding: 0;
+  border: 1px solid var(--lc-glass-stroke);
+  border-radius: calc(16px * var(--lc-corner-scale));
+  background: rgba(var(--lc-surface-rgb), var(--lc-dialog-alpha));
+  backdrop-filter: blur(var(--lc-dialog-blur)) saturate(1.45);
+  -webkit-backdrop-filter: blur(var(--lc-dialog-blur)) saturate(1.45);
+  color: var(--lc-text);
+  box-shadow: var(--lc-shadow-md);
+  max-width: min(760px, 92vw);
+  max-height: 86vh;
+  width: 560px;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.lc-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.lc-dialog::backdrop {
+  background: rgba(10, 14, 24, 0.28);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.lc-dialog-body {
+  padding: 20px 22px 14px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.lc-dialog-title {
+  margin: 0 0 14px;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.lc-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px 16px;
+  border-top: 1px solid var(--lc-border);
+}
+
+/* ==================== 通用按钮与表单控件 ==================== */
+
+.lc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: var(--lc-radius-action);
+  border: 1px solid var(--lc-border);
+  background: rgba(var(--lc-surface-rgb), 0.72);
+  color: var(--lc-text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.lc-btn:hover {
+  border-color: color-mix(in srgb, var(--lc-accent) 45%, var(--lc-border));
+  background: rgba(var(--lc-surface-rgb), 0.94);
+}
+
+.lc-btn:active {
+  transform: scale(0.97);
+}
+
+.lc-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.lc-btn.primary {
+  background: var(--lc-accent);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.lc-btn.primary:hover {
+  filter: brightness(1.06);
+}
+
+.lc-btn.danger {
+  color: var(--lc-danger);
+  border-color: color-mix(in srgb, var(--lc-danger) 35%, transparent);
+}
+
+.lc-btn.ghost {
+  background: transparent;
+  border-color: transparent;
+}
+
+.lc-btn.ghost:hover {
+  background: var(--lc-accent-soft);
+}
+
+.lc-btn.sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.lc-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--lc-text);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.lc-icon-btn:hover {
+  background: var(--lc-accent-soft);
+  color: var(--lc-accent);
+}
+
+.lc-input,
+.lc-textarea,
+.lc-select {
+  width: 100%;
+  border-radius: var(--lc-radius-action);
+  border: 1px solid var(--lc-border);
+  background: rgba(var(--lc-surface-rgb), 0.78);
+  color: var(--lc-text);
+  font-size: 13px;
+  padding: 8px 11px;
+  outline: none;
+  font-family: inherit;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.lc-input:focus,
+.lc-textarea:focus,
+.lc-select:focus {
+  border-color: var(--lc-accent);
+  box-shadow: 0 0 0 3px var(--lc-accent-soft);
+}
+
+.lc-textarea {
+  resize: vertical;
+  min-height: 76px;
+}
+
+.lc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--lc-radius-pill);
+  border: 1px solid var(--lc-border);
+  background: rgba(var(--lc-surface-rgb), 0.62);
+  color: var(--lc-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.lc-chip:hover {
+  color: var(--lc-text);
+  background: rgba(var(--lc-surface-rgb), 0.9);
+}
+
+.lc-chip.active {
+  background: var(--lc-accent);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.lc-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--lc-accent-soft);
+  color: var(--lc-accent);
+}
+
+.lc-scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--lc-scrollbar-thumb) var(--lc-scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .lc-scroll {
+    scrollbar-width: auto;
+  }
+  .lc-scroll::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .lc-scroll::-webkit-scrollbar-thumb {
+    background: var(--lc-scrollbar-thumb);
+    border-radius: 999px;
+  }
+  .lc-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+.lc-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 56px 24px;
+  color: var(--lc-text-muted);
+  text-align: center;
+}
+
+.lc-drag-region {
+  -webkit-app-region: drag;
+}
+
+.lc-no-drag {
+  -webkit-app-region: no-drag;
+}
