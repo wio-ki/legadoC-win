@@ -80,7 +80,7 @@
         <div class="hub-card lc-surface">
           <div class="row-head">
             <h3>默认听书引擎与音色</h3>
-            <button class="lc-btn sm primary" @click="ttsEngineDialogOpen = true">
+            <button class="lc-btn sm primary" @click="openTtsEngineDialog(null)">
               打开引擎管理 / V2 脚本 / 试听
             </button>
           </div>
@@ -92,11 +92,11 @@
                 class="lc-select"
                 @change="store.saveSettings({ ttsEngine: ($event.target as HTMLSelectElement).value as TtsEngineKind })"
               >
-                <option value="edge">微软 Edge 神经语音（官方直连 · 免费推荐）</option>
-                <option value="script">V2 脚本朗读引擎（对齐阅读C App 端）</option>
-                <option value="http">自定义 HTTP TTS（兼容阅读3.0/C @js 模板）</option>
-                <option value="openai">OpenAI 兼容 TTS (/audio/speech)</option>
-                <option value="system">Windows 系统内置语音（完全离线）</option>
+                <option value="edge">Edge 神经语音（官方直连）</option>
+                <option value="script">V2 脚本朗读引擎</option>
+                <option value="http">自定义 HTTP TTS</option>
+                <option value="openai">OpenAI 兼容 TTS</option>
+                <option value="system">Windows 系统语音（离线）</option>
               </select>
             </label>
             <label v-if="store.settings.ttsEngine === 'edge'">
@@ -128,8 +128,8 @@
               <span>语速 ({{ store.settings.ttsRate.toFixed(1) }}x)</span>
               <input
                 type="range"
-                min="0.6"
-                max="2.2"
+                min="0.5"
+                max="5.0"
                 step="0.1"
                 :value="store.settings.ttsRate"
                 @input="store.saveSettings({ ttsRate: Number(($event.target as HTMLInputElement).value) })"
@@ -165,7 +165,7 @@
         <div class="hub-card lc-surface">
           <div class="row-head">
             <h3>V2 脚本朗读引擎 ({{ store.ttsScriptEngines.length }})</h3>
-            <button class="lc-btn sm primary" @click="ttsEngineDialogOpen = true">
+            <button class="lc-btn sm primary" @click="openTtsEngineDialog(null)">
               配置 / 导入 V2 脚本
             </button>
           </div>
@@ -177,13 +177,14 @@
               </strong>
               <div class="ir-sub">{{ eng.description || eng.url }}</div>
             </div>
-            <button class="lc-btn sm" @click="ttsEngineDialogOpen = true">配置</button>
+            <button class="lc-btn sm" @click="openTtsEngineDialog(eng.id)">配置</button>
           </div>
         </div>
 
         <SpeakEngineDialog
           v-model:open="ttsEngineDialogOpen"
           :current-selection="globalTtsSelection"
+          :initial-config-engine-id="ttsConfigEngineId"
           @applied="() => store.toast('全局朗读引擎配置已更新', 'success')"
         />
 
@@ -527,6 +528,13 @@ import type {
 
 const store = useAppStore();
 const ttsEngineDialogOpen = ref(false);
+const ttsConfigEngineId = ref<string | null>(null);
+
+function openTtsEngineDialog(engineId: string | null) {
+  ttsConfigEngineId.value = engineId;
+  ttsEngineDialogOpen.value = true;
+}
+
 const globalTtsSelection = computed<EffectiveTtsSelection>(() => ({
   engine: store.settings.ttsEngine,
   voiceId: store.settings.ttsVoiceId,
@@ -956,7 +964,7 @@ onMounted(async () => {
 
 .form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 12px;
 }
 

@@ -401,6 +401,7 @@
       :current-paragraph="tts.currentIndex.value"
       :current-speaker="tts.currentSpeaker.value"
       :remaining-timer-sec="tts.remainingTimerSec.value"
+      :active-engine-label="activeTtsEngineLabel"
       :source-audio-url="chapterAudioUrl"
       @close="isSourceAudioBookMode ? exitReader() : (activeSheet = null)"
       @open-aloud-sheet="activeSheet = 'aloud'"
@@ -636,94 +637,18 @@
       @applied="onTtsEngineApplied"
     />
 
-    <!-- AI 角色配音表弹窗 -->
-    <GlassDialog v-model:open="roleCastOpen" :title="`AI 角色配音表 · ${book?.name || ''}`" width="600px">
-      <div class="role-cast-body">
-        <div class="role-top-row">
-          <label class="role-switch">
-            <input
-              type="checkbox"
-              :checked="store.settings.ttsMultiRoleEnabled"
-              @change="store.saveSettings({ ttsMultiRoleEnabled: ($event.target as HTMLInputElement).checked })"
-            />
-            <span>启用多角色演播</span>
-          </label>
-          <button class="lc-btn sm primary" :disabled="analyzingRoles" @click="analyzeChapterRoles">
-            {{ analyzingRoles ? '正在分析本章角色...' : '分析本章说话人' }}
-          </button>
-        </div>
-
-        <div v-for="slot in roleSlots" :key="`${slot.targetType}_${slot.targetKey}`" class="role-row">
-          <div class="role-info">
-            <strong>{{ slot.label }}</strong>
-            <span class="lc-badge">{{ slot.targetType === 'character' ? '角色' : '默认池' }}</span>
-          </div>
-          <select
-            :value="getBoundVoice(slot.targetType, slot.targetKey)"
-            class="lc-select"
-            style="width: 280px"
-            @change="bindRoleVoice(slot.targetType, slot.targetKey, ($event.target as HTMLSelectElement).value)"
-          >
-            <option value="">跟随默认引擎音色</option>
-            <optgroup
-              v-for="eng in enabledRoleScriptEngines"
-              :key="eng.id"
-              :label="`V2 · ${eng.name}`"
-            >
-              <option
-                v-for="v in eng.voices || []"
-                :key="`${eng.id}_${v.id}`"
-                :value="encodeRoleVoice('script', eng.id, v.id)"
-              >
-                {{ v.name }}{{ v.style ? `（${v.style}）` : '' }}
-              </option>
-            </optgroup>
-            <optgroup label="Edge 神经语音（微软官方）">
-              <option
-                v-for="v in store.builtinTtsVoices"
-                :key="`edge_${v.id}`"
-                :value="encodeRoleVoice('edge', '', v.id)"
-              >
-                {{ v.name }}
-              </option>
-            </optgroup>
-            <optgroup label="OpenAI 兼容 TTS">
-              <option
-                v-for="ov in ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'onyx', 'nova', 'sage', 'shimmer', 'verse']"
-                :key="`openai_${ov}`"
-                :value="encodeRoleVoice('openai', '', ov)"
-              >
-                OpenAI · {{ ov }}
-              </option>
-            </optgroup>
-            <optgroup v-if="store.httpTts.length > 0" label="自定义 HTTP TTS">
-              <option
-                v-for="h in store.httpTts"
-                :key="`http_${h.id}`"
-                :value="encodeRoleVoice('http', String(h.id), h.name)"
-              >
-                HTTP · {{ h.name }}
-              </option>
-            </optgroup>
-            <optgroup label="Windows 系统语音（离线）">
-              <option :value="encodeRoleVoice('system', '', '__default__')">
-                系统默认中文语音
-              </option>
-              <option
-                v-for="sv in roleSystemVoices"
-                :key="`sys_${sv.voiceURI}`"
-                :value="encodeRoleVoice('system', '', sv.name)"
-              >
-                {{ sv.name }} ({{ sv.lang }})
-              </option>
-            </optgroup>
-          </select>
-        </div>
-      </div>
-      <template #footer>
-        <button class="lc-btn primary" @click="roleCastOpen = false">完成</button>
-      </template>
-    </GlassDialog>
+    <!-- AI 角色配音表弹窗（两段式分级音色选择器：按引擎分类 + 实时搜索 + 男女声筛选 + 试听 + 风格选择） -->
+    <AiRoleCastDialog
+      v-model:open="roleCastOpen"
+      :book-name="book?.name || ''"
+      :bindings="bookBindings"
+      :detected-speakers="detectedSpeakers"
+      :analyzing-roles="analyzingRoles"
+      :default-engine-label="activeTtsEngineLabel"
+      @analyze-roles="analyzeChapterRoles"
+      @save-binding="saveRoleVoice"
+      @delete-binding="deleteRoleVoice"
+    />
 
     <!-- 查词弹窗 -->
     <GlassDialog v-model:open="dictDialogOpen" :title="`查词 / 搜索：${dictWord}`" width="440px">
@@ -787,6 +712,7 @@ import GlassDialog from '@/components/GlassDialog.vue';
 import SourceLoginDialog from '@/components/SourceLoginDialog.vue';
 import ReadMenuOverlay from '@/components/reader/ReadMenuOverlay.vue';
 import SpeakEngineDialog, { type EffectiveTtsSelection } from '@/components/reader/SpeakEngineDialog.vue';
+import AiRoleCastDialog, { type RoleVoiceSavePayload } from '@/components/reader/AiRoleCastDialog.vue';
 import AutoReadSheet from '@/components/reader/AutoReadSheet.vue';
 import ReadAloudSheet from '@/components/reader/ReadAloudSheet.vue';
 import ImmersiveAudioView from '@/components/reader/ImmersiveAudioView.vue';
@@ -1137,23 +1063,6 @@ const floatingAiSession = computed(() =>
   store.aiSessions.find((s) => s.id === floatingAiSessionId.value) || null,
 );
 
-const roleSlots = computed(() => {
-  const base: Array<{ targetType: BookTtsVoiceBinding['targetType']; targetKey: string; label: string }> = [
-    { targetType: 'narrator', targetKey: 'narrator', label: '旁白默认音色' },
-    { targetType: 'dialogue_male', targetKey: 'dialogue_male', label: '男性对白默认池' },
-    { targetType: 'dialogue_female', targetKey: 'dialogue_female', label: '女性对白默认池' },
-  ];
-  for (const sp of detectedSpeakers.value) {
-    if (sp && sp !== '旁白') base.push({ targetType: 'character', targetKey: sp, label: sp });
-  }
-  for (const b of bookBindings.value) {
-    if (b.targetType === 'character' && !base.some((x) => x.targetKey === b.targetKey)) {
-      base.push({ targetType: 'character', targetKey: b.targetKey, label: b.targetKey });
-    }
-  }
-  return base;
-});
-
 // ==================== AutoRead (1:1 AutoPager + 稀疏页内容自适应高度) ====================
 function getCurrentPageContentRatio(): number {
   const vp = scrollRef.value;
@@ -1328,9 +1237,7 @@ async function onTtsEngineApplied(scope: 'book' | 'global', sel: EffectiveTtsSel
     scope === 'book' ? `已设为本书朗读引擎：${activeTtsEngineLabel.value}` : `已设为全局朗读引擎：${activeTtsEngineLabel.value}`,
     'success',
   );
-  if (tts.playing.value) {
-    tts.restartCurrent();
-  }
+  tts.applyConfigChange();
 }
 
 let rateRestartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1340,7 +1247,7 @@ watch(
     if (!tts.playing.value) return;
     if (rateRestartTimer) clearTimeout(rateRestartTimer);
     rateRestartTimer = setTimeout(() => {
-      tts.restartCurrent();
+      tts.applyConfigChange();
     }, 280);
   },
 );
@@ -2241,36 +2148,8 @@ async function runAiPurify() {
 }
 
 // ==================== Role Cast, Change Source, Illustrations, Selection ====================
-const enabledRoleScriptEngines = computed(() =>
-  store.ttsScriptEngines.filter((e) => e.enabled),
-);
-const roleSystemVoices = ref<SpeechSynthesisVoice[]>([]);
-
-function encodeRoleVoice(engine: string, subId: string, voiceId: string): string {
-  return `${engine}::${subId || ''}::${voiceId}`;
-}
-
-async function openRoleCastDialog() {
+function openRoleCastDialog() {
   roleCastOpen.value = true;
-  if ('speechSynthesis' in window) {
-    const list = window.speechSynthesis.getVoices();
-    roleSystemVoices.value = [...list].sort((a, b) => {
-      const aZh = a.lang.toLowerCase().startsWith('zh') ? 0 : 1;
-      const bZh = b.lang.toLowerCase().startsWith('zh') ? 0 : 1;
-      return aZh - bZh || a.name.localeCompare(b.name);
-    });
-  }
-  // 自动拉取已启用但尚未缓存发音人的所有 V2 引擎音色目录（MiMo / StepAudio / Mossland / MultiTTS / Next Edge / 自定义脚本）
-  for (const eng of enabledRoleScriptEngines.value) {
-    if (!eng.voices || eng.voices.length === 0) {
-      try {
-        await window.legado.fetchTtsScriptVoices(eng.id, false);
-      } catch {
-        // ignore best-effort
-      }
-    }
-  }
-  store.ttsScriptEngines = await window.legado.getTtsScriptEngines();
 }
 
 async function analyzeChapterRoles() {
@@ -2284,53 +2163,30 @@ async function analyzeChapterRoles() {
   }
 }
 
-function getBoundVoice(targetType: BookTtsVoiceBinding['targetType'], targetKey: string): string {
-  const b = bookBindings.value.find((x) => x.targetType === targetType && x.targetKey === targetKey);
-  if (!b) return '';
-  if (b.engine === 'http' && b.httpTtsId !== undefined) {
-    return encodeRoleVoice('http', String(b.httpTtsId), b.voiceId || '');
-  }
-  if (b.engine === 'system') {
-    return encodeRoleVoice('system', '', b.voiceId || '__default__');
-  }
-  if (!b.voiceId) return '';
-  return encodeRoleVoice(b.engine, b.scriptEngineId || '', b.voiceId);
-}
-
-async function bindRoleVoice(
-  targetType: BookTtsVoiceBinding['targetType'],
-  targetKey: string,
-  encodedValue: string,
-) {
+async function saveRoleVoice(payload: RoleVoiceSavePayload) {
   if (!book.value) return;
-  const existing = bookBindings.value.find((b) => b.targetType === targetType && b.targetKey === targetKey);
-  if (!encodedValue) {
-    if (existing) bookBindings.value = await window.legado.deleteTtsVoiceBinding(existing.id);
-    if (tts.playing.value) tts.restartCurrent();
-    return;
-  }
-  const parts = encodedValue.split('::');
-  const engine = (parts.length >= 3 ? parts[0] : 'edge') as BookTtsVoiceBinding['engine'];
-  const subId = parts.length >= 3 && parts[1] ? parts[1] : undefined;
-  const rawVoiceId = parts.length >= 3 ? parts.slice(2).join('::') : encodedValue;
-  const scriptEngineId = engine === 'script' ? subId : undefined;
-  const httpTtsId = engine === 'http' && subId ? Number(subId) || undefined : undefined;
-  const voiceId = engine === 'system' && rawVoiceId === '__default__' ? '' : rawVoiceId;
-  const sc = scriptEngineId ? store.ttsScriptEngines.find((x) => x.id === scriptEngineId) : undefined;
-
+  const existing = bookBindings.value.find(
+    (b) => b.targetType === payload.targetType && b.targetKey === payload.targetKey,
+  );
   bookBindings.value = await window.legado.saveTtsVoiceBinding({
     id: existing?.id || `vb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     bookUrl: book.value.bookUrl,
-    targetType,
-    targetKey,
-    engine,
-    scriptEngineId,
-    httpTtsId,
-    styleId: sc?.activeStyleId,
-    voiceId,
+    targetType: payload.targetType,
+    targetKey: payload.targetKey,
+    engine: payload.engine,
+    scriptEngineId: payload.scriptEngineId,
+    httpTtsId: payload.httpTtsId,
+    styleId: payload.styleId,
+    voiceId: payload.voiceId,
   });
-  store.toast(`已绑定「${targetKey}」专属音色`, 'success');
-  if (tts.playing.value) tts.restartCurrent();
+  store.toast('已更新角色配音', 'success');
+  tts.applyConfigChange();
+}
+
+async function deleteRoleVoice(bindingId: string) {
+  bookBindings.value = await window.legado.deleteTtsVoiceBinding(bindingId);
+  store.toast('已清除角色专属绑定，将跟随默认音色', 'info');
+  tts.applyConfigChange();
 }
 
 async function openChangeSource() {
@@ -2540,8 +2396,16 @@ function exitReader() {
 }
 
 function onKeyDown(ev: KeyboardEvent) {
-  if (isVideoMode.value) return;
-  if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
+  if (isVideoMode.value || ev.isComposing) return;
+  if (
+    ev.target instanceof HTMLInputElement ||
+    ev.target instanceof HTMLTextAreaElement ||
+    ev.target instanceof HTMLSelectElement
+  ) {
+    return;
+  }
+  // 任意原生模态弹窗打开时，不拦截 Esc / Space / 方向键 / 字母快捷键，避免穿透关闭底层面板或误翻页
+  if (document.querySelector('dialog[open]')) return;
   if (lightboxSrc.value) {
     if (ev.key === 'Escape') closeLightbox();
     else if (ev.key === 'ArrowRight') stepLightbox(1);
@@ -2562,9 +2426,9 @@ function onKeyDown(ev: KeyboardEvent) {
   } else if (ev.key === 'ArrowLeft' || ev.key === 'PageUp') {
     ev.preventDefault();
     void turnPage(-1);
-  } else if (ev.key === 't' || ev.key === 'T') {
+  } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key === 't' || ev.key === 'T')) {
     openTocSheet('toc');
-  } else if (ev.key === 'r' || ev.key === 'R') {
+  } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key === 'r' || ev.key === 'R')) {
     onToggleAutoRead();
   } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
     ev.preventDefault();
@@ -2667,7 +2531,7 @@ onBeforeUnmount(() => {
 
 .rd-brightness-veil {
   position: fixed;
-  inset: 38px 0 0 0;
+  inset: 40px 0 0 0;
   background: #000000;
   pointer-events: none;
   z-index: 55;
@@ -2716,6 +2580,10 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
+.rd-page-header {
+  padding-right: 48px;
+}
+
 .ph-left,
 .pf-left {
   overflow: hidden;
@@ -2727,7 +2595,7 @@ onBeforeUnmount(() => {
 .page-bookmark-ribbon {
   position: absolute;
   top: 0;
-  right: 26px;
+  right: 16px;
   width: 18px;
   height: 28px;
   border: none;
@@ -3386,42 +3254,6 @@ onBeforeUnmount(() => {
 .eng-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  font-size: 13px;
-}
-
-.role-cast-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.role-top-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.role-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.role-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--lc-border);
-}
-
-.role-info {
-  display: flex;
-  align-items: center;
   gap: 6px;
   font-size: 13px;
 }

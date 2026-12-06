@@ -158,7 +158,7 @@ onMounted(() => {
 <style scoped>
 .sheet-backdrop {
   position: fixed;
-  inset: 38px 0 0 0;
+  inset: 40px 0 0 0;
   z-index: 85;
   display: flex;
   justify-content: flex-start;

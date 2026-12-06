@@ -368,7 +368,7 @@ function onBrightnessInput(ev: Event) {
 <style scoped>
 .read-menu-overlay {
   position: fixed;
-  inset: 38px 0 0 0;
+  inset: 40px 0 0 0;
   z-index: 60;
   display: flex;
   flex-direction: column;

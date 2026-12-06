@@ -56,6 +56,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
   let fallbackWarnedToken = -1;
   let resumeWaiters: Array<() => void> = [];
   let systemSpeechPaused = false;
+  let dirtyWhilePaused = false;
   const prefetchCache = new Map<string, Promise<SynthesizedAudio>>();
 
   function flushResumeWaiters() {
@@ -100,6 +101,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     paused.value = false;
     loading.value = false;
     systemSpeechPaused = false;
+    dirtyWhilePaused = false;
     currentIndex.value = -1;
     currentSpeaker.value = '';
     flushResumeWaiters();
@@ -240,6 +242,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     sessionToken++;
     const token = sessionToken;
     systemSpeechPaused = false;
+    dirtyWhilePaused = false;
     flushResumeWaiters();
     clearPrefetch();
     stopAudio();
@@ -438,6 +441,11 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
   function togglePause() {
     if (!playing.value) return;
     if (paused.value) {
+      if (dirtyWhilePaused) {
+        dirtyWhilePaused = false;
+        restartCurrent();
+        return;
+      }
       paused.value = false;
       flushResumeWaiters();
       if (audioEl && audioEl.paused) {
@@ -454,6 +462,16 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
         window.speechSynthesis.cancel();
       }
     }
+  }
+
+  function applyConfigChange() {
+    if (!playing.value) return;
+    clearPrefetch();
+    if (paused.value) {
+      dirtyWhilePaused = true;
+      return;
+    }
+    restartCurrent();
   }
 
   function restartCurrent() {
@@ -495,6 +513,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     start,
     stop,
     togglePause,
+    applyConfigChange,
     restartCurrent,
     jumpParagraph,
     jumpTo,

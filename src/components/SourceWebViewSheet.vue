@@ -213,7 +213,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .swv-mask {
   position: fixed;
-  inset: 38px 0 0 0;
+  inset: 40px 0 0 0;
   z-index: 110;
   background: rgba(10, 14, 24, 0.34);
   backdrop-filter: blur(2px);

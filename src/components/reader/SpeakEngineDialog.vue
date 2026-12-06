@@ -77,42 +77,96 @@
         </div>
       </div>
 
-      <!-- 动态发音人目录 voices() + 风格 style -->
+      <!-- 动态发音人目录 voices() + 风格 style（支持实时搜索 + 男女声筛选，告别 200+ 长下拉框） -->
       <div class="sed-section">
         <div class="sed-sec-head">
-          <span class="sed-sec-title">发音人与情绪风格（{{ configVoices.length }}）</span>
-          <button class="lc-btn sm" :disabled="loadingVoices" @click="refreshConfigVoices(true)">
+          <span class="sed-sec-title">
+            发音人与情绪风格（{{ configVoices.length }}）
+            <span v-if="activeConfigVoice" class="sed-cur-voice">· 当前：{{ activeConfigVoice.name }}</span>
+          </span>
+          <button type="button" class="lc-btn sm" :disabled="loadingVoices" @click="refreshConfigVoices(true)">
             {{ loadingVoices ? '获取中...' : '刷新发音人' }}
           </button>
         </div>
-        <div class="sed-opt-grid">
-          <label class="sed-field">
-            <span>当前发音人</span>
-            <select
-              class="lc-select"
-              :value="configActiveVoiceId"
-              @change="onConfigVoiceChange(($event.target as HTMLSelectElement).value)"
-            >
-              <option v-if="configVoices.length === 0" value="">（点击右上角刷新发音人）</option>
-              <option v-for="v in configVoices" :key="v.id" :value="v.id">
-                {{ v.name }}{{ v.style ? ` · ${v.style}` : '' }}
-              </option>
-            </select>
-          </label>
-          <label v-if="activeConfigStyles.length > 0" class="sed-field">
-            <span>表达风格 / 情绪</span>
-            <select
-              class="lc-select"
-              :value="configActiveStyleId"
-              @change="onConfigStyleChange(($event.target as HTMLSelectElement).value)"
-            >
-              <option value="">默认 / 自动</option>
-              <option v-for="st in activeConfigStyles" :key="st.id" :value="st.id">
-                {{ st.name }}
-              </option>
-            </select>
-          </label>
+
+        <div v-if="configVoices.length === 0" class="sed-empty-voices">
+          暂无发音人目录，请点击右上角「刷新发音人」拉取。
         </div>
+
+        <template v-else>
+          <search v-if="configVoices.length > 8" class="sed-voice-filter">
+            <input
+              v-model="configVoiceQuery"
+              type="search"
+              class="lc-input"
+              placeholder="搜索发音人名称、风格或标签..."
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            />
+            <div v-if="configVoicesHasGender" class="sed-gender-bar">
+              <button
+                v-for="g in [
+                  { id: 'all', label: '全部' },
+                  { id: 'male', label: '男声' },
+                  { id: 'female', label: '女声' },
+                ]"
+                :key="g.id"
+                type="button"
+                class="lc-chip sed-g-chip"
+                :class="{ active: configVoiceGender === g.id }"
+                @click="configVoiceGender = g.id as 'all' | 'male' | 'female'"
+              >
+                {{ g.label }}
+              </button>
+            </div>
+          </search>
+
+          <div class="sed-voice-grid lc-scroll">
+            <button
+              v-for="v in filteredConfigVoices"
+              :key="v.id"
+              type="button"
+              class="sed-voice-chip"
+              :class="{ active: configActiveVoiceId === v.id }"
+              @click="onConfigVoiceChange(v.id)"
+            >
+              <span class="sed-vc-top">
+                <strong>{{ v.name }}</strong>
+                <span v-if="v.gender === 'male'" class="sed-vg male">男</span>
+                <span v-else-if="v.gender === 'female'" class="sed-vg female">女</span>
+              </span>
+              <span v-if="v.style" class="sed-vc-sub">{{ v.style }}</span>
+            </button>
+            <div v-if="filteredConfigVoices.length === 0" class="sed-empty-voices">
+              未找到匹配「{{ configVoiceQuery }}」的发音人
+            </div>
+          </div>
+
+          <div v-if="activeConfigStyles.length > 0" class="sed-style-picker">
+            <span class="sed-style-label">表达风格 / 情绪：</span>
+            <div class="sed-style-chips lc-scroll">
+              <button
+                type="button"
+                class="lc-chip sed-g-chip"
+                :class="{ active: !configActiveStyleId }"
+                @click="onConfigStyleChange('')"
+              >
+                默认 / 自动
+              </button>
+              <button
+                v-for="st in activeConfigStyles"
+                :key="st.id"
+                type="button"
+                class="lc-chip sed-g-chip"
+                :class="{ active: configActiveStyleId === st.id }"
+                @click="onConfigStyleChange(st.id)"
+              >
+                {{ st.name }}
+              </button>
+            </div>
+          </div>
+        </template>
       </div>
 
       <!-- 脚本源码折叠查看/编辑 -->
@@ -352,6 +406,7 @@ const props = defineProps<{
   open: boolean;
   bookUrl?: string;
   currentSelection: EffectiveTtsSelection;
+  initialConfigEngineId?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -381,6 +436,8 @@ const configActiveStyleId = ref('');
 const configOptions = ref<TtsScriptOption[]>([]);
 const configOptionValues = ref<Record<string, string>>({});
 const configVoices = ref<TtsScriptVoice[]>([]);
+const configVoiceQuery = ref('');
+const configVoiceGender = ref<'all' | 'male' | 'female'>('all');
 const configScriptDraft = ref('');
 const loadingVoices = ref(false);
 let configSaveChain: Promise<void> = Promise.resolve();
@@ -396,9 +453,26 @@ const configEngine = computed(() =>
     : null,
 );
 
-const activeConfigStyles = computed(() => {
-  const v = configVoices.value.find((x) => x.id === configActiveVoiceId.value);
-  return v?.styles || [];
+const activeConfigVoice = computed(
+  () => configVoices.value.find((x) => x.id === configActiveVoiceId.value) || null,
+);
+
+const activeConfigStyles = computed(() => activeConfigVoice.value?.styles || []);
+
+const configVoicesHasGender = computed(() =>
+  configVoices.value.some((v) => v.gender === 'male' || v.gender === 'female'),
+);
+
+const filteredConfigVoices = computed(() => {
+  const q = configVoiceQuery.value.trim().toLowerCase();
+  return configVoices.value.filter((v) => {
+    if (configVoiceGender.value !== 'all' && (v.gender || '').toLowerCase() !== configVoiceGender.value) {
+      return false;
+    }
+    if (!q) return true;
+    const hay = `${v.name} ${v.id} ${v.style || ''} ${(v.tags || []).join(' ')}`.toLowerCase();
+    return hay.includes(q);
+  });
 });
 
 function refreshSystemVoices() {
@@ -438,6 +512,10 @@ watch(
     draftScriptEngineId.value =
       sel.scriptEngineId ?? store.settings.ttsScriptEngineId ?? '';
     draftSystemVoiceName.value = store.settings.ttsSystemVoiceName || '';
+    if (props.initialConfigEngineId) {
+      const target = store.ttsScriptEngines.find((e) => e.id === props.initialConfigEngineId);
+      if (target) void openScriptConfig(target);
+    }
   },
   { immediate: true },
 );
@@ -477,6 +555,8 @@ async function openScriptConfig(eng: TtsScriptEngine) {
   configEnabled.value = Boolean(eng.enabled);
   configActiveVoiceId.value = eng.activeVoiceId || '';
   configActiveStyleId.value = eng.activeStyleId || '';
+  configVoiceQuery.value = '';
+  configVoiceGender.value = 'all';
   configScriptDraft.value = eng.script;
   configOptionValues.value = { ...(eng.optionValues || {}) };
   configVoices.value = eng.voices ? JSON.parse(JSON.stringify(eng.voices)) : [];
@@ -1023,5 +1103,140 @@ onBeforeUnmount(stopPreview);
 
 .sed-file-btn {
   cursor: pointer;
+}
+
+.sed-cur-voice {
+  color: var(--lc-accent);
+  font-weight: 600;
+}
+
+.sed-empty-voices {
+  font-size: 12px;
+  color: var(--lc-text-muted);
+  text-align: center;
+  padding: 14px 8px;
+}
+
+.sed-voice-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sed-voice-filter .lc-input {
+  flex: 1;
+  min-width: 180px;
+  height: 32px;
+  padding: 0 10px;
+}
+
+.sed-gender-bar {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.sed-g-chip {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.sed-voice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 6px;
+  max-height: 196px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.sed-voice-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--lc-border);
+  background: rgba(var(--lc-surface-rgb), 0.72);
+  color: var(--lc-text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.sed-voice-chip:hover {
+  border-color: color-mix(in srgb, var(--lc-accent) 48%, var(--lc-border));
+  background: var(--lc-accent-soft);
+}
+
+.sed-voice-chip.active {
+  border-color: var(--lc-accent);
+  background: var(--lc-accent-soft);
+}
+
+.sed-vc-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  font-size: 12.5px;
+}
+
+.sed-vc-top strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sed-vg {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.sed-vg.male {
+  background: rgba(59, 130, 246, 0.16);
+  color: #3b82f6;
+}
+
+.sed-vg.female {
+  background: rgba(236, 72, 153, 0.16);
+  color: #ec4899;
+}
+
+.sed-vc-sub {
+  font-size: 11px;
+  color: var(--lc-text-secondary);
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sed-style-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--lc-border);
+}
+
+.sed-style-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--lc-text-secondary);
+}
+
+.sed-style-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 72px;
+  overflow-y: auto;
 }
 </style>

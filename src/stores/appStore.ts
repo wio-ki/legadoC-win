@@ -114,9 +114,20 @@ export const useAppStore = defineStore('app', () => {
     activeBookUrl.value ? books.value.find((b) => b.bookUrl === activeBookUrl.value) || null : null,
   );
 
-  const activeReaderTheme = computed(
-    () => READER_THEMES.find((t) => t.id === settings.value.readerThemeId) || READER_THEMES[0],
-  );
+  const activeReaderTheme = computed(() => {
+    const selected =
+      READER_THEMES.find((t) => t.id === settings.value.readerThemeId) || READER_THEMES[0];
+    if (effectiveTheme.value === 'eink') {
+      return READER_THEMES.find((t) => t.id === 'eink-bw') || selected;
+    }
+    if (effectiveTheme.value === 'dark' && !selected.isDark) {
+      return READER_THEMES.find((t) => t.id === 'night-slate') || selected;
+    }
+    if (effectiveTheme.value === 'light' && (selected.isDark || selected.id === 'eink-bw')) {
+      return READER_THEMES.find((t) => t.id === 'warm-paper') || selected;
+    }
+    return selected;
+  });
 
   const wallpaperUrl = computed(() => {
     if (effectiveTheme.value === 'eink') return '';

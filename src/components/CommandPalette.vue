@@ -10,7 +10,7 @@
       class="lc-input cp-input"
       placeholder="输入书名打开阅读，或输入功能（主题 / AI / 书源 / 缓存 / 摸鱼 / 更新）..."
       autofocus
-      @keydown.enter="runFirst"
+      @keydown.enter="onPaletteEnter"
     />
     <div class="cp-list lc-scroll">
       <button
@@ -148,6 +148,11 @@ function exec(item: PaletteItem) {
   store.commandPaletteOpen = false;
   query.value = '';
   item.action();
+}
+
+function onPaletteEnter(ev: KeyboardEvent) {
+  if (ev.isComposing) return;
+  runFirst();
 }
 
 function runFirst() {

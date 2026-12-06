@@ -219,6 +219,7 @@ const props = defineProps<{
   currentParagraph: number;
   currentSpeaker: string;
   remainingTimerSec: number;
+  activeEngineLabel?: string;
   sourceAudioUrl?: string;
 }>();
 
@@ -267,8 +268,13 @@ const coverUrl = computed(() => {
 });
 
 const engineLabel = computed(() => {
+  if (props.activeEngineLabel) return props.activeEngineLabel;
   const e = store.settings.ttsEngine;
-  if (e === 'edge') return 'Edge 语音';
+  if (e === 'edge') return 'Edge 神经语音';
+  if (e === 'script') {
+    const sc = store.ttsScriptEngines.find((x) => x.id === store.settings.ttsScriptEngineId);
+    return sc ? `V2 · ${sc.name}` : 'V2 脚本引擎';
+  }
   if (e === 'http') return 'HTTP TTS';
   if (e === 'openai') return 'OpenAI TTS';
   return '系统语音';
@@ -389,7 +395,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .immersive-audio {
   position: fixed;
-  inset: 38px 0 0 0;
+  inset: 40px 0 0 0;
   z-index: 75;
   display: flex;
   flex-direction: column;

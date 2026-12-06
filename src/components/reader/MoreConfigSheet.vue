@@ -212,7 +212,7 @@ function toggleDouble(checked: boolean) {
 <style scoped>
 .sheet-backdrop {
   position: fixed;
-  inset: 38px 0 0 0;
+  inset: 40px 0 0 0;
   z-index: 65;
   display: flex;
   flex-direction: column;

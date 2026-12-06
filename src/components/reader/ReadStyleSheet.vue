@@ -492,12 +492,20 @@ function stepFloat(
 
 function selectPresetTheme(id: string) {
   const preset = READER_THEMES.find((t) => t.id === id);
+  const nextMode =
+    preset?.id === 'eink-bw'
+      ? 'eink'
+      : preset?.isDark
+        ? 'dark'
+        : store.effectiveTheme !== 'light'
+          ? 'light'
+          : undefined;
   save({
     readerThemeId: id,
     readerCustomTextColor: '',
     readerCustomBgColor: '',
     readerCustomAccentColor: '',
-    ...(preset?.id === 'eink-bw' ? { themeMode: 'eink' } : {}),
+    ...(nextMode ? { themeMode: nextMode } : {}),
   });
 }
 
@@ -583,7 +591,7 @@ function resetToDefault() {
 <style scoped>
 .sheet-backdrop {
   position: fixed;
-  inset: 38px 0 0 0;
+  inset: 40px 0 0 0;
   z-index: 65;
   display: flex;
   flex-direction: column;

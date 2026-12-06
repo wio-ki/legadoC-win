@@ -48,6 +48,9 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
   --lc-primary: #252528;
+  --lc-danger: #f87171;
+  --lc-success: #34d399;
+  --lc-warn: #fbbf24;
   --lc-bg: #111113;
   --lc-card: #1c1c1e;
   --lc-surface-rgb: 28, 28, 32;
@@ -153,6 +156,19 @@ dialog.lc-dialog {
 dialog.lc-dialog[open] {
   display: flex;
   flex-direction: column;
+}
+
+dialog.lc-dialog:focus,
+.lc-dialog-body:focus {
+  outline: none;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--lc-accent);
+  outline-offset: 2px;
 }
 
 dialog.lc-dialog::backdrop {
