@@ -1,6 +1,6 @@
 <template>
   <div v-if="showBanner" class="update-banner lc-glass-pill">
-    <div class="ub-info">
+    <div class="ub-info" title="点击查看更新详情" @click="store.subPage = 'updater'">
       <Download v-if="st.status === 'available' || st.status === 'downloading'" :size="15" />
       <CheckCircle2 v-else :size="15" />
       <span v-if="st.status === 'available'">
@@ -43,6 +43,7 @@ const st = computed(() => store.updateState);
 const showBanner = computed(
   () =>
     !dismissed.value &&
+    store.subPage !== 'updater' &&
     (st.value.status === 'available' ||
       st.value.status === 'downloading' ||
       st.value.status === 'downloaded'),
@@ -63,7 +64,7 @@ function formatSpeed(bps: number) {
 <style scoped>
 .update-banner {
   position: fixed;
-  top: 52px;
+  top: calc(var(--lc-titlebar-h, 40px) + 12px);
   right: 18px;
   z-index: 70;
   display: flex;
@@ -77,6 +78,7 @@ function formatSpeed(bps: number) {
   display: flex;
   align-items: center;
   gap: 6px;
+  cursor: pointer;
 }
 
 .ub-bar {

@@ -126,7 +126,6 @@
                 'find-flash': highlightedParaIndex === p.index,
                 'manga-item': isMangaMode,
               }"
-              :style="isMangaMode ? undefined : { marginBottom: `${store.settings.paragraphSpacing}px` }"
             >
               <div v-if="paragraphImages(p).length" class="rd-img-group" :class="{ 'manga-imgs': isMangaMode }">
                 <template v-for="(img, idx) in paragraphImages(p)" :key="idx">
@@ -255,7 +254,6 @@
               v-for="p in curtainParagraphs"
               :key="`curt_${p.index}`"
               class="rd-para-wrap"
-              :style="{ marginBottom: `${store.settings.paragraphSpacing}px` }"
             >
               <div v-if="paragraphImages(p).length" class="rd-img-group">
                 <img
@@ -958,9 +956,10 @@ function buildPagedArticleStyle(pageIndex: number, disableAnim: boolean): Record
   const weightMap = { light: '300', normal: '400', bold: '600' } as const;
   const rawPadTop = s.readerPaddingTop ?? 12;
   const rawPadBottom = s.readerPaddingBottom ?? 12;
-  // 页眉/页脚已自带上下缓冲，避免叠加双重上下大留白；用户调大边距仍平滑生效
-  const padTop = s.showHeaderFooter ? Math.max(4, rawPadTop - 16) : rawPadTop;
-  const padBottom = s.showHeaderFooter ? Math.max(4, rawPadBottom - 18) : rawPadBottom;
+  // 页眉/页脚（22px）与行高半行距已自带自然上下缓冲，彻底避免底部多占留白导致少排一行
+  const minHeaderPadTop = s.showHeaderFooterDivider ? 4 : 0;
+  const padTop = s.showHeaderFooter ? Math.max(minHeaderPadTop, rawPadTop - 24) : rawPadTop;
+  const padBottom = s.showHeaderFooter ? Math.max(0, rawPadBottom - 24) : rawPadBottom;
   const padLeft = s.readerPaddingLeft ?? 36;
   const padRight = s.readerPaddingRight ?? 36;
 
@@ -972,6 +971,7 @@ function buildPagedArticleStyle(pageIndex: number, disableAnim: boolean): Record
     letterSpacing: `${s.letterSpacing}px`,
     paddingTop: `${padTop}px`,
     paddingBottom: `${padBottom}px`,
+    '--rd-para-gap': `${s.paragraphSpacing ?? 14}px`,
   };
   if (s.textShadow > 0) {
     const alpha = Math.min(0.65, (s.textShadow / 100) * 0.65);
@@ -2738,12 +2738,12 @@ onBeforeUnmount(() => {
 .rd-page-footer {
   position: relative;
   z-index: 2;
-  height: 24px;
+  height: 22px;
   padding: 0 28px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--rd-sub);
   user-select: none;
   flex-shrink: 0;
@@ -2872,6 +2872,15 @@ onBeforeUnmount(() => {
   transition: background 0.2s ease;
   orphans: 1;
   widows: 1;
+}
+
+/* 段距改用 margin-top：CSS 分栏会自动截断新页顶部的段前距，同时页尾最后一段不再多占 margin-bottom，避免明明还能多排一行却被挤到下一页 */
+.rd-para-wrap + .rd-para-wrap {
+  margin-top: var(--rd-para-gap, 14px);
+}
+
+.rd-para-wrap.manga-item + .rd-para-wrap.manga-item {
+  margin-top: 0;
 }
 
 .rd-para-wrap.tts-active {
@@ -3115,7 +3124,7 @@ onBeforeUnmount(() => {
 
 .rd-drawer {
   position: fixed;
-  top: 46px;
+  top: calc(var(--lc-titlebar-h, 40px) + 8px);
   right: 12px;
   bottom: 12px;
   width: min(420px, 90vw);
@@ -3394,7 +3403,7 @@ onBeforeUnmount(() => {
 
 .lightbox-close {
   position: fixed;
-  top: 48px;
+  top: calc(var(--lc-titlebar-h, 40px) + 10px);
   right: 24px;
   width: 40px;
   height: 40px;

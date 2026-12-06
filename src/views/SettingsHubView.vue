@@ -451,7 +451,19 @@
           <div v-if="store.updateState.status === 'downloading'" class="upd-progress">
             <div class="upd-fill" :style="{ width: `${store.updateState.percent || 0}%` }" />
           </div>
-          <pre v-if="store.updateState.releaseNotes" class="upd-notes">{{ store.updateState.releaseNotes }}</pre>
+          <div v-if="parsedReleaseNotes.length > 0" class="upd-notes">
+            <template v-for="(blk, idx) in parsedReleaseNotes" :key="idx">
+              <div v-if="blk.kind === 'h2'" class="upd-note-h2">{{ blk.text }}</div>
+              <div v-else-if="blk.kind === 'h3'" class="upd-note-h3">{{ blk.text }}</div>
+              <div v-else-if="blk.kind === 'li'" class="upd-note-li">
+                <span class="upd-note-dot">•</span>
+                <span>
+                  <strong v-if="blk.lead">{{ blk.lead }}</strong>{{ blk.text }}
+                </span>
+              </div>
+              <div v-else class="upd-note-p">{{ blk.text }}</div>
+            </template>
+          </div>
         </div>
 
         <div class="chip-row" style="margin: 14px 0">
@@ -611,6 +623,71 @@ const updateStatusText = computed(() => {
     default:
       return '就绪';
   }
+});
+
+interface ReleaseNoteBlock {
+  kind: 'h2' | 'h3' | 'li' | 'p';
+  lead?: string;
+  text: string;
+}
+
+function stripHtmlNotes(raw: string): string {
+  let s = raw.replace(/\r\n?/g, '\n');
+  if (/<\/?(h[1-6]|ul|ol|li|p|div|br|strong|b|em|code|a)\b/i.test(s)) {
+    s = s
+      .replace(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/gi, '\n## $1\n')
+      .replace(/<h[3-6][^>]*>([\s\S]*?)<\/h[3-6]>/gi, '\n### $1\n')
+      .replace(/<(strong|b)[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
+      .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, '$1')
+      .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner: string) => `\n- ${inner.replace(/<\/?p[^>]*>/gi, ' ').replace(/\s*\n\s*/g, ' ').trim()}`)
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|ul|ol)>/gi, '\n')
+      .replace(/<[^>]+>/g, '');
+  }
+  return s
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'");
+}
+
+const parsedReleaseNotes = computed<ReleaseNoteBlock[]>(() => {
+  const raw = store.updateState.releaseNotes;
+  if (!raw || !raw.trim()) return [];
+  const cleaned = stripHtmlNotes(raw);
+  const blocks: ReleaseNoteBlock[] = [];
+  for (const rawLine of cleaned.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('### ')) {
+      blocks.push({ kind: 'h3', text: line.slice(4).replace(/\*\*/g, '').trim() });
+    } else if (line.startsWith('## ')) {
+      blocks.push({ kind: 'h2', text: line.slice(3).replace(/\*\*/g, '').trim() });
+    } else if (line.startsWith('- ') || line.startsWith('* ')) {
+      const body = line.slice(2).trim();
+      const boldLead = body.match(/^\*\*(.+?)\*\*([\s\S]*)$/);
+      if (boldLead) {
+        blocks.push({
+          kind: 'li',
+          lead: boldLead[1].trim(),
+          text: boldLead[2].replace(/\*\*/g, '').replace(/`([^`]+)`/g, '$1'),
+        });
+      } else {
+        blocks.push({
+          kind: 'li',
+          text: body.replace(/\*\*/g, '').replace(/`([^`]+)`/g, '$1'),
+        });
+      }
+    } else {
+      blocks.push({
+        kind: 'p',
+        text: line.replace(/\*\*/g, '').replace(/`([^`]+)`/g, '$1'),
+      });
+    }
+  }
+  return blocks;
 });
 
 const formattedLogs = computed(() =>
@@ -1072,9 +1149,49 @@ onMounted(async () => {
 
 .upd-notes {
   margin: 6px 0 0;
-  font-family: inherit;
-  white-space: pre-wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--lc-border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
   font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--lc-text-secondary);
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.upd-note-h2 {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--lc-text);
+  margin-top: 2px;
+}
+
+.upd-note-h3 {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--lc-text);
+  margin-top: 6px;
+}
+
+.upd-note-li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.upd-note-li strong {
+  color: var(--lc-text);
+}
+
+.upd-note-dot {
+  color: var(--lc-accent);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.upd-note-p {
   color: var(--lc-text-secondary);
 }
 

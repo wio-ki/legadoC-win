@@ -74,14 +74,7 @@ export class AppUpdaterService {
     });
 
     autoUpdater.on('update-available', (info: UpdateInfo) => {
-      const notes =
-        typeof info.releaseNotes === 'string'
-          ? info.releaseNotes
-          : Array.isArray(info.releaseNotes)
-            ? info.releaseNotes
-                .map((n) => (typeof n === 'string' ? n : n.note ?? ''))
-                .join('\n')
-            : '';
+      const notes = normalizeReleaseNotes(info.releaseNotes);
       this.patch({
         status: 'available',
         latestVersion: info.version,
@@ -186,7 +179,7 @@ export class AppUpdaterService {
           status: hasNew ? 'available' : 'not-available',
           latestVersion: latest,
           releaseName: data.name || data.tag_name,
-          releaseNotes: data.body || '',
+          releaseNotes: normalizeReleaseNotes(data.body || ''),
           releaseDate: data.published_at,
         });
       } catch (e) {
@@ -244,6 +237,56 @@ export class AppUpdaterService {
       this.win.webContents.send('updater:state', this.getState());
     }
   }
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    });
+}
+
+function normalizeReleaseNotes(raw: unknown): string {
+  const joined =
+    typeof raw === 'string'
+      ? raw
+      : Array.isArray(raw)
+        ? raw
+            .map((n) => (typeof n === 'string' ? n : (n as { note?: string })?.note ?? ''))
+            .join('\n')
+        : '';
+  if (!joined.trim()) return '';
+  let text = joined.replace(/\r\n?/g, '\n');
+  // electron-updater 从 GitHub Releases API 拉取的 releaseNotes 为 HTML，统一转换为干净可读的 Markdown 文本
+  if (/<\/?(h[1-6]|ul|ol|li|p|div|br|strong|b|em|code|a)\b/i.test(text)) {
+    text = text
+      .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n## $1\n')
+      .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n')
+      .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n')
+      .replace(/<h[4-6][^>]*>([\s\S]*?)<\/h[4-6]>/gi, '\n### $1\n')
+      .replace(/<(strong|b)[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
+      .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, '$1')
+      .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner: string) => `\n- ${inner.replace(/<\/?p[^>]*>/gi, ' ').replace(/\s*\n\s*/g, ' ').trim()}`)
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|ul|ol)>/gi, '\n')
+      .replace(/<[^>]+>/g, '');
+  }
+  text = decodeHtmlEntities(text)
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return text;
 }
 
 function compareSemver(a: string, b: string): number {
