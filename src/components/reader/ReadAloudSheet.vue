@@ -11,10 +11,14 @@
             <button class="ra-icon-btn" title="上一句" @click="$emit('prev-sentence')">
               <SkipBack :size="20" />
             </button>
-            <button class="ra-icon-btn play" title="播放/暂停" @click="$emit('toggle-play')">
-              <Loader2 v-if="loading" :size="22" class="spin" />
-              <Pause v-else-if="playing && !paused" :size="22" />
-              <Play v-else :size="22" />
+            <button
+              class="ra-icon-btn play"
+              :title="!playing || paused ? '继续朗读' : '暂停朗读'"
+              @click="$emit('toggle-play')"
+            >
+              <Play v-if="!playing || paused" :size="22" />
+              <Loader2 v-else-if="loading" :size="22" class="spin" />
+              <Pause v-else :size="22" />
             </button>
             <button class="ra-icon-btn" title="进入沉浸听书页" @click="$emit('open-immersive')">
               <Music :size="20" />

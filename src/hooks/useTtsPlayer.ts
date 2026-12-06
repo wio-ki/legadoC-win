@@ -54,7 +54,28 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
   let sessionToken = 0;
   let sleepInterval: ReturnType<typeof setInterval> | null = null;
   let fallbackWarnedToken = -1;
+  let resumeWaiters: Array<() => void> = [];
+  let systemSpeechPaused = false;
   const prefetchCache = new Map<string, Promise<SynthesizedAudio>>();
+
+  function flushResumeWaiters() {
+    const waiters = resumeWaiters;
+    resumeWaiters = [];
+    for (const w of waiters) w();
+  }
+
+  /**
+   * 关键修复：无论用户在「合成中」「播放中」「静音停顿中」还是「段间切换中」点击暂停，
+   * 都会在此处可靠挂起，绝不会在暂停态偷偷继续发声！
+   */
+  async function waitWhilePaused(token: number): Promise<boolean> {
+    while (paused.value && playing.value && token === sessionToken) {
+      await new Promise<void>((resolve) => {
+        resumeWaiters.push(resolve);
+      });
+    }
+    return playing.value && token === sessionToken;
+  }
 
   function clearPrefetch() {
     prefetchCache.clear();
@@ -78,8 +99,10 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     playing.value = false;
     paused.value = false;
     loading.value = false;
+    systemSpeechPaused = false;
     currentIndex.value = -1;
     currentSpeaker.value = '';
+    flushResumeWaiters();
     clearPrefetch();
     stopAudio();
     clearSleepTimer();
@@ -110,9 +133,9 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     let engine = opts.getEngine();
     let voiceId = opts.getVoiceId();
     let rate = opts.getRate();
-    const httpTtsId = opts.getHttpTtsId();
-    const scriptEngineId = opts.getScriptEngineId?.();
-    const styleId = opts.getStyleId?.();
+    let httpTtsId = opts.getHttpTtsId();
+    let scriptEngineId = opts.getScriptEngineId?.();
+    let styleId = opts.getStyleId?.();
     let emotion: string | undefined;
     let speakerName = '';
 
@@ -126,9 +149,13 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
           seg,
           engine,
           voiceId,
+          scriptEngineId,
         );
         engine = routed.engine;
         voiceId = routed.voiceId;
+        if (routed.scriptEngineId !== undefined) scriptEngineId = routed.scriptEngineId;
+        if (routed.httpTtsId !== undefined) httpTtsId = routed.httpTtsId;
+        if (routed.styleId !== undefined) styleId = routed.styleId;
         if (routed.rate) rate = routed.rate;
       } catch {
         // keep defaults
@@ -182,13 +209,14 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
    * 仅预取下 1 个可朗读段落（跳过省略号/纯标点），配合主进程持久单连接串行队列避免 429 限流
    */
   function schedulePrefetch(fromIdx: number, token: number) {
+    if (paused.value) return;
     const paragraphs = opts.getParagraphs();
     for (let i = fromIdx + 1; i < paragraphs.length; i++) {
       const nextText = sanitizeTtsText(paragraphs[i] || '');
       if (!isSpeakableText(nextText)) continue;
       const targetIdx = i;
       void resolveParagraphParams(targetIdx).then((p) => {
-        if (token !== sessionToken || !playing.value) return;
+        if (token !== sessionToken || !playing.value || paused.value) return;
         if (p.engine === 'system' || p.engine === 'source_audio') return;
         requestSynthesis(targetIdx, nextText, p, token).catch(() => undefined);
       });
@@ -197,14 +225,12 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
   }
 
   async function waitSilentPause(ms: number, token: number) {
-    const end = Date.now() + ms;
-    while (Date.now() < end) {
-      if (token !== sessionToken || !playing.value) return;
-      if (paused.value) {
-        await new Promise((r) => setTimeout(r, 120));
-        continue;
-      }
-      await new Promise((r) => setTimeout(r, Math.min(80, end - Date.now())));
+    let remaining = ms;
+    while (remaining > 0) {
+      if (!(await waitWhilePaused(token))) return;
+      const slice = Math.min(80, remaining);
+      await new Promise((r) => setTimeout(r, slice));
+      if (!paused.value) remaining -= slice;
     }
   }
 
@@ -213,6 +239,8 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     if (!paragraphs.length) return;
     sessionToken++;
     const token = sessionToken;
+    systemSpeechPaused = false;
+    flushResumeWaiters();
     clearPrefetch();
     stopAudio();
     playing.value = true;
@@ -237,6 +265,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
   async function playFrom(idx: number, token: number) {
     const paragraphs = opts.getParagraphs();
     if (token !== sessionToken || !playing.value) return;
+    if (!(await waitWhilePaused(token))) return;
 
     if (idx >= paragraphs.length) {
       if (opts.getAutoNextChapter()) {
@@ -253,13 +282,12 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     const rawText = paragraphs[idx] || '';
     const text = sanitizeTtsText(rawText);
 
-    // 对齐 App 端 AppPattern.notReadAloudRegex：省略号/纯标点/分割线等不可发音段落自然短停跳过，绝不发给 TTS
+    // 对齐 App 端 AppPattern.notReadAloudRegex：省略号/纯标点/分割线等不可发音段落自然短停跳过
     if (!isSpeakableText(text)) {
       loading.value = false;
       currentIndex.value = idx;
       opts.onParagraphActive(idx);
       if (text.length > 0) {
-        // 非空纯标点（如 …… / --------）保留 220ms 呼吸停顿，空行直接跳过
         schedulePrefetch(idx, token);
         await waitSilentPause(220, token);
       }
@@ -274,24 +302,35 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
 
     const params = await resolveParagraphParams(idx);
     currentSpeaker.value = params.speakerName;
-    if (token !== sessionToken) return;
+    if (token !== sessionToken || !playing.value) return;
+    if (!(await waitWhilePaused(token))) return;
 
     try {
       loading.value = true;
       if (params.engine === 'system') {
         loading.value = false;
         lastUsedEngine.value = 'system';
-        await speakWithWebSpeech(text, params.rate, opts.getVolume(), token);
+        await speakWithWebSpeech(text, params.rate, opts.getVolume(), token, params.voiceId);
+        // 若在系统语音中被暂停，恢复后重播当前段（规避 Windows Chromium speechSynthesis.pause 失效）
+        if (systemSpeechPaused && token === sessionToken && playing.value) {
+          if (!(await waitWhilePaused(token))) return;
+          systemSpeechPaused = false;
+          await playFrom(idx, token);
+          return;
+        }
       } else {
         const key = prefetchKey(token, idx, params);
         const res = await requestSynthesis(idx, text, params, token);
         prefetchCache.delete(key);
-        if (token !== sessionToken) return;
+        if (token !== sessionToken || !playing.value) return;
         loading.value = false;
+        // 关键：若用户在等待合成期间点了暂停，绝不开始播放，直到用户点恢复！
+        if (!(await waitWhilePaused(token))) return;
         lastUsedEngine.value = res.usedEngine;
         schedulePrefetch(idx, token);
         await playBase64Audio(res.audioBase64, res.mimeType, opts.getVolume(), token);
       }
+      if (!(await waitWhilePaused(token))) return;
       if (token === sessionToken && playing.value) {
         await playFrom(idx + 1, token);
       }
@@ -307,6 +346,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
           opts.onWarn?.(`当前引擎合成失败（${errMsg}），已按设置临时降级系统语音`);
         }
         try {
+          if (!(await waitWhilePaused(token))) return;
           lastUsedEngine.value = 'system';
           await speakWithWebSpeech(text, params.rate, opts.getVolume(), token);
           if (token === sessionToken && playing.value) {
@@ -325,22 +365,49 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
   function playBase64Audio(base64: string, mime: string, volume: number, token: number) {
     return new Promise<void>((resolve, reject) => {
       stopAudio();
+      if (token !== sessionToken || !playing.value) {
+        resolve();
+        return;
+      }
       const el = new Audio(`data:${mime || 'audio/mpeg'};base64,${base64}`);
       el.volume = Math.max(0, Math.min(1, volume));
       audioEl = el;
-      el.onended = () => resolve();
+      el.onended = () => {
+        if (audioEl === el) audioEl = null;
+        resolve();
+      };
       el.onerror = () => {
+        if (audioEl === el) audioEl = null;
         if (token !== sessionToken) resolve();
         else reject(new Error('音频解码播放失败'));
       };
+      if (paused.value) {
+        // 如果在创建瞬间已暂停，不自动 play，等 togglePause 恢复后再 play
+        return;
+      }
       el.play().catch((err) => {
-        if (token !== sessionToken || err?.name === 'AbortError') resolve();
-        else reject(err);
+        if (token !== sessionToken) {
+          resolve();
+          return;
+        }
+        if (err?.name === 'AbortError') {
+          // 若是暂停打断了尚未完成的 play()，保持挂起等待 togglePause 恢复播放，避免跳段或双声轨重叠
+          if (paused.value && audioEl === el) return;
+          resolve();
+          return;
+        }
+        reject(err);
       });
     });
   }
 
-  function speakWithWebSpeech(text: string, rate: number, volume: number, token: number) {
+  function speakWithWebSpeech(
+    text: string,
+    rate: number,
+    volume: number,
+    token: number,
+    overrideVoiceName?: string,
+  ) {
     return new Promise<void>((resolve, reject) => {
       if (!('speechSynthesis' in window)) {
         reject(new Error('当前环境不支持系统语音'));
@@ -349,7 +416,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
       window.speechSynthesis.cancel();
       const utt = new SpeechSynthesisUtterance(text);
       utt.lang = 'zh-CN';
-      const wantedName = opts.getSystemVoiceName?.();
+      const wantedName = overrideVoiceName || opts.getSystemVoiceName?.();
       const sysVoices = window.speechSynthesis.getVoices();
       if (wantedName) {
         const found = sysVoices.find((v) => v.name === wantedName || v.voiceURI === wantedName);
@@ -372,12 +439,20 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     if (!playing.value) return;
     if (paused.value) {
       paused.value = false;
-      audioEl?.play().catch(() => undefined);
-      if ('speechSynthesis' in window) window.speechSynthesis.resume();
+      flushResumeWaiters();
+      if (audioEl && audioEl.paused) {
+        audioEl.play().catch(() => undefined);
+      }
     } else {
       paused.value = true;
-      audioEl?.pause();
-      if ('speechSynthesis' in window) window.speechSynthesis.pause();
+      loading.value = false;
+      if (audioEl && !audioEl.paused) {
+        audioEl.pause();
+      }
+      if ('speechSynthesis' in window && window.speechSynthesis.speaking) {
+        systemSpeechPaused = true;
+        window.speechSynthesis.cancel();
+      }
     }
   }
 
@@ -392,7 +467,6 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     const paragraphs = opts.getParagraphs();
     const step = delta >= 0 ? 1 : -1;
     let next = Math.max(0, Math.min(paragraphs.length - 1, currentIndex.value + delta));
-    // 对齐 App 端 BaseReadAloudService：上下句跳过纯标点/省略号段落
     while (next > 0 && next < paragraphs.length - 1 && !isSpeakableText(paragraphs[next] || '')) {
       next += step;
     }

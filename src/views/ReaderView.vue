@@ -661,13 +661,62 @@
           <select
             :value="getBoundVoice(slot.targetType, slot.targetKey)"
             class="lc-select"
-            style="width: 240px"
+            style="width: 280px"
             @change="bindRoleVoice(slot.targetType, slot.targetKey, ($event.target as HTMLSelectElement).value)"
           >
             <option value="">跟随默认引擎音色</option>
-            <option v-for="v in store.builtinTtsVoices" :key="v.id" :value="v.id">
-              {{ v.name }}
-            </option>
+            <optgroup
+              v-for="eng in enabledRoleScriptEngines"
+              :key="eng.id"
+              :label="`V2 · ${eng.name}`"
+            >
+              <option
+                v-for="v in eng.voices || []"
+                :key="`${eng.id}_${v.id}`"
+                :value="encodeRoleVoice('script', eng.id, v.id)"
+              >
+                {{ v.name }}{{ v.style ? `（${v.style}）` : '' }}
+              </option>
+            </optgroup>
+            <optgroup label="Edge 神经语音（微软官方）">
+              <option
+                v-for="v in store.builtinTtsVoices"
+                :key="`edge_${v.id}`"
+                :value="encodeRoleVoice('edge', '', v.id)"
+              >
+                {{ v.name }}
+              </option>
+            </optgroup>
+            <optgroup label="OpenAI 兼容 TTS">
+              <option
+                v-for="ov in ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'onyx', 'nova', 'sage', 'shimmer', 'verse']"
+                :key="`openai_${ov}`"
+                :value="encodeRoleVoice('openai', '', ov)"
+              >
+                OpenAI · {{ ov }}
+              </option>
+            </optgroup>
+            <optgroup v-if="store.httpTts.length > 0" label="自定义 HTTP TTS">
+              <option
+                v-for="h in store.httpTts"
+                :key="`http_${h.id}`"
+                :value="encodeRoleVoice('http', String(h.id), h.name)"
+              >
+                HTTP · {{ h.name }}
+              </option>
+            </optgroup>
+            <optgroup label="Windows 系统语音（离线）">
+              <option :value="encodeRoleVoice('system', '', '__default__')">
+                系统默认中文语音
+              </option>
+              <option
+                v-for="sv in roleSystemVoices"
+                :key="`sys_${sv.voiceURI}`"
+                :value="encodeRoleVoice('system', '', sv.name)"
+              >
+                {{ sv.name }} ({{ sv.lang }})
+              </option>
+            </optgroup>
           </select>
         </div>
       </div>
@@ -1010,14 +1059,16 @@ function buildPagedArticleStyle(pageIndex: number, disableAnim: boolean): Record
     base.columnGap = `${gap}px`;
     base.columnFill = 'auto';
   } else {
-    const safeLeft = Math.min(padLeft, Math.floor(pageBoxW * 0.25));
-    const safeRight = Math.min(padRight, Math.floor(pageBoxW * 0.25));
-    const gap = Math.max(24, safeLeft + safeRight);
-    const colW = Math.max(200, pageBoxW - gap);
+    // 单页分页模式：按用户配置的「正文最大宽度 (pageWidth)」水平居中，同时保证翻页步进精确等于 pageBoxW（零漂移）
+    const minPad = Math.max(20, Math.round((padLeft + padRight) / 2));
+    const maxContentW = Math.max(360, Math.min(s.pageWidth || 820, pageBoxW - minPad * 2));
+    const sidePad = Math.max(minPad, Math.floor((pageBoxW - maxContentW) / 2));
+    const colW = Math.max(200, pageBoxW - sidePad * 2);
+    const gap = sidePad * 2;
     base.width = `${pageBoxW}px`;
     base.height = '100%';
-    base.paddingLeft = `${safeLeft}px`;
-    base.paddingRight = `${safeRight}px`;
+    base.paddingLeft = `${sidePad}px`;
+    base.paddingRight = `${sidePad}px`;
     base.columnWidth = `${colW}px`;
     base.columnCount = 'auto';
     base.columnGap = `${gap}px`;
@@ -1103,12 +1154,40 @@ const roleSlots = computed(() => {
   return base;
 });
 
-// ==================== AutoRead (1:1 AutoPager) ====================
+// ==================== AutoRead (1:1 AutoPager + 稀疏页内容自适应高度) ====================
+function getCurrentPageContentRatio(): number {
+  const vp = scrollRef.value;
+  const art = articleRef.value;
+  if (!vp || !art) return 1;
+  const vpRect = vp.getBoundingClientRect();
+  if (vpRect.height <= 0) return 1;
+
+  if (isScrollPageMode.value) {
+    const ratio = (art.scrollHeight + 24) / vpRect.height;
+    return Math.max(0.2, Math.min(1, ratio));
+  }
+
+  // 分页模式下测量当前可见页中所有文字/图片的最底端坐标，避免只有 1~3 行的稀疏页空等一整页时间
+  const nodes = art.querySelectorAll('.rd-title, .rd-para, .rd-rich-img, .rd-content-img');
+  let maxBottomRel = 0;
+  for (const node of nodes) {
+    const r = node.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    // 只统计水平落在当前视口内的元素
+    if (r.right <= vpRect.left + 4 || r.left >= vpRect.right - 4) continue;
+    const bottomRel = r.bottom - vpRect.top;
+    if (bottomRel > maxBottomRel) maxBottomRel = bottomRel;
+  }
+  if (maxBottomRel <= 0) return 1;
+  return Math.max(0.18, Math.min(1, (maxBottomRel + 32) / vpRect.height));
+}
+
 const autoRead = useAutoRead({
   scrollEl: scrollRef,
   getSpeedSeconds: () => store.settings.autoReadSpeed || 10,
   getMode: () => (store.settings.autoReadMode === 'timed' ? 'timed' : 'scroll'),
   isScrollPageMode: () => isScrollPageMode.value,
+  getPageContentRatio: () => getCurrentPageContentRatio(),
   getPauseOnWheel: () => store.settings.autoReadPauseOnWheel,
   getResumeDelayMs: () => store.settings.autoReadResumeDelayMs,
   onNextPage: async (instant) => {
@@ -1346,6 +1425,7 @@ watch(
     store.settings.readerPaddingRight,
     store.settings.readerPaddingTop,
     store.settings.readerPaddingBottom,
+    store.settings.pageWidth,
     store.settings.chineseConverter,
     viewportW.value,
     loadingChapter.value,
@@ -1376,6 +1456,9 @@ async function preloadNextChapter(nextIdx: number) {
 }
 
 async function turnPage(delta: number, instant = false) {
+  if (!instant && autoRead.active.value) {
+    autoRead.resetProgress();
+  }
   if (isScrollPageMode.value) {
     if (delta > 0) await goNextChapter();
     else await goPrevChapter();
@@ -2158,8 +2241,36 @@ async function runAiPurify() {
 }
 
 // ==================== Role Cast, Change Source, Illustrations, Selection ====================
-function openRoleCastDialog() {
+const enabledRoleScriptEngines = computed(() =>
+  store.ttsScriptEngines.filter((e) => e.enabled),
+);
+const roleSystemVoices = ref<SpeechSynthesisVoice[]>([]);
+
+function encodeRoleVoice(engine: string, subId: string, voiceId: string): string {
+  return `${engine}::${subId || ''}::${voiceId}`;
+}
+
+async function openRoleCastDialog() {
   roleCastOpen.value = true;
+  if ('speechSynthesis' in window) {
+    const list = window.speechSynthesis.getVoices();
+    roleSystemVoices.value = [...list].sort((a, b) => {
+      const aZh = a.lang.toLowerCase().startsWith('zh') ? 0 : 1;
+      const bZh = b.lang.toLowerCase().startsWith('zh') ? 0 : 1;
+      return aZh - bZh || a.name.localeCompare(b.name);
+    });
+  }
+  // 自动拉取已启用但尚未缓存发音人的所有 V2 引擎音色目录（MiMo / StepAudio / Mossland / MultiTTS / Next Edge / 自定义脚本）
+  for (const eng of enabledRoleScriptEngines.value) {
+    if (!eng.voices || eng.voices.length === 0) {
+      try {
+        await window.legado.fetchTtsScriptVoices(eng.id, false);
+      } catch {
+        // ignore best-effort
+      }
+    }
+  }
+  store.ttsScriptEngines = await window.legado.getTtsScriptEngines();
 }
 
 async function analyzeChapterRoles() {
@@ -2174,29 +2285,52 @@ async function analyzeChapterRoles() {
 }
 
 function getBoundVoice(targetType: BookTtsVoiceBinding['targetType'], targetKey: string): string {
-  return bookBindings.value.find((b) => b.targetType === targetType && b.targetKey === targetKey)?.voiceId || '';
+  const b = bookBindings.value.find((x) => x.targetType === targetType && x.targetKey === targetKey);
+  if (!b) return '';
+  if (b.engine === 'http' && b.httpTtsId !== undefined) {
+    return encodeRoleVoice('http', String(b.httpTtsId), b.voiceId || '');
+  }
+  if (b.engine === 'system') {
+    return encodeRoleVoice('system', '', b.voiceId || '__default__');
+  }
+  if (!b.voiceId) return '';
+  return encodeRoleVoice(b.engine, b.scriptEngineId || '', b.voiceId);
 }
 
 async function bindRoleVoice(
   targetType: BookTtsVoiceBinding['targetType'],
   targetKey: string,
-  voiceId: string,
+  encodedValue: string,
 ) {
   if (!book.value) return;
   const existing = bookBindings.value.find((b) => b.targetType === targetType && b.targetKey === targetKey);
-  if (!voiceId) {
+  if (!encodedValue) {
     if (existing) bookBindings.value = await window.legado.deleteTtsVoiceBinding(existing.id);
+    if (tts.playing.value) tts.restartCurrent();
     return;
   }
+  const parts = encodedValue.split('::');
+  const engine = (parts.length >= 3 ? parts[0] : 'edge') as BookTtsVoiceBinding['engine'];
+  const subId = parts.length >= 3 && parts[1] ? parts[1] : undefined;
+  const rawVoiceId = parts.length >= 3 ? parts.slice(2).join('::') : encodedValue;
+  const scriptEngineId = engine === 'script' ? subId : undefined;
+  const httpTtsId = engine === 'http' && subId ? Number(subId) || undefined : undefined;
+  const voiceId = engine === 'system' && rawVoiceId === '__default__' ? '' : rawVoiceId;
+  const sc = scriptEngineId ? store.ttsScriptEngines.find((x) => x.id === scriptEngineId) : undefined;
+
   bookBindings.value = await window.legado.saveTtsVoiceBinding({
     id: existing?.id || `vb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     bookUrl: book.value.bookUrl,
     targetType,
     targetKey,
-    engine: store.settings.ttsEngine,
+    engine,
+    scriptEngineId,
+    httpTtsId,
+    styleId: sc?.activeStyleId,
     voiceId,
   });
   store.toast(`已绑定「${targetKey}」专属音色`, 'success');
+  if (tts.playing.value) tts.restartCurrent();
 }
 
 async function openChangeSource() {
@@ -2417,7 +2551,12 @@ function onKeyDown(ev: KeyboardEvent) {
   if (ev.key === 'Escape') {
     if (activeSheet.value) activeSheet.value = null;
     else exitReader();
-  } else if (ev.key === 'ArrowRight' || ev.key === ' ' || ev.key === 'PageDown') {
+  } else if (ev.key === ' ') {
+    ev.preventDefault();
+    if (tts.playing.value) tts.togglePause();
+    else if (autoRead.active.value) autoRead.togglePause();
+    else void turnPage(1);
+  } else if (ev.key === 'ArrowRight' || ev.key === 'PageDown') {
     ev.preventDefault();
     void turnPage(1);
   } else if (ev.key === 'ArrowLeft' || ev.key === 'PageUp') {

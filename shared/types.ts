@@ -537,6 +537,9 @@ export interface BookTtsVoiceBinding {
   targetKey: string;
   engine: TtsEngineKind;
   voiceId: string;
+  scriptEngineId?: string;
+  httpTtsId?: number;
+  styleId?: string;
   rate?: number;
   pitch?: number;
 }

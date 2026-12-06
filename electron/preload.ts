@@ -142,8 +142,8 @@ const api: LegadoApi = {
   saveTtsVoiceBinding: (binding) => ipcRenderer.invoke('tts:bindings-save', binding),
   deleteTtsVoiceBinding: (id) => ipcRenderer.invoke('tts:bindings-delete', id),
   synthesizeTts: (opts) => ipcRenderer.invoke('tts:synthesize', opts),
-  resolveVoiceForSegment: (bookUrl, segment, fallbackEngine, fallbackVoiceId) =>
-    ipcRenderer.invoke('tts:resolve-segment', bookUrl, segment, fallbackEngine, fallbackVoiceId),
+  resolveVoiceForSegment: (bookUrl, segment, fallbackEngine, fallbackVoiceId, fallbackScriptEngineId) =>
+    ipcRenderer.invoke('tts:resolve-segment', bookUrl, segment, fallbackEngine, fallbackVoiceId, fallbackScriptEngineId),
 
   // Cache Manager
   getAllCacheStats: () => ipcRenderer.invoke('cache:stats'),

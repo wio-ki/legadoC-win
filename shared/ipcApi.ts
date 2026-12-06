@@ -272,7 +272,13 @@ export interface LegadoApi {
     emotion?: string;
     skipCache?: boolean;
   }): Promise<{ audioBase64: string; mimeType: string; usedEngine: TtsEngineKind; fromCache?: boolean }>;
-  resolveVoiceForSegment(bookUrl: string, segment: StoryboardSegment, fallbackEngine: TtsEngineKind, fallbackVoiceId: string): Promise<{ engine: TtsEngineKind; voiceId: string; rate?: number }>;
+  resolveVoiceForSegment(
+    bookUrl: string,
+    segment: StoryboardSegment,
+    fallbackEngine: TtsEngineKind,
+    fallbackVoiceId: string,
+    fallbackScriptEngineId?: string,
+  ): Promise<{ engine: TtsEngineKind; voiceId: string; scriptEngineId?: string; httpTtsId?: number; styleId?: string; rate?: number }>;
 
   // Cache Manager
   getAllCacheStats(): Promise<Array<{ bookUrl: string; bookName: string; totalChapters: number; cachedChapters: number; ttsAudioFiles: number; ttsSizeBytes: number; reviewSnapshots: number }>>;

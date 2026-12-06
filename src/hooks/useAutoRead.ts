@@ -8,11 +8,16 @@ export interface AutoReadOptions {
   getMode: () => 'scroll' | 'timed';
   /** 当前阅读器是否为「滚动」翻页动画（对应 ReadView.isScroll） */
   isScrollPageMode: () => boolean;
+  /**
+   * 当前页实际有文字/图片的内容底部占视口高度的比例（0.18..1.0）。
+   * 解决末页只有 1~3 行文字却必须空等整页时间的痛点！
+   */
+  getPageContentRatio?: () => number;
   getPauseOnWheel: () => boolean;
   getResumeDelayMs: () => number;
   /**
    * 翻页模式下触发下一页（若已末页则自动切下一章，返回是否成功推进）
-   * @param instant true 表示卷帘扫屏满 100% 后的无缝瞬切（对应 AutoPager fillPage(NEXT)），false 表示定时翻页带翻页动画
+   * @param instant true 表示卷帘扫屏完内容后的无缝瞬切（对应 AutoPager fillPage(NEXT)），false 表示定时翻页带翻页动画
    */
   onNextPage: (instant: boolean) => Promise<boolean>;
   /** 滚动模式下触底切下一章 */
@@ -22,7 +27,7 @@ export interface AutoReadOptions {
 export function useAutoRead(opts: AutoReadOptions) {
   const active = ref(false);
   const paused = ref(false);
-  /** 连续滚动(左右分页模式)时的 0..100 卷帘覆绘进度百分比（对应 AutoPager.progress / height） */
+  /** 连续滚动(左右分页模式)时的 0..100 卷帘覆绘进度百分比 */
   const coverProgress = ref(0);
   /** 定时翻页时的 0..100 倒计时进度 */
   const timedProgress = ref(0);
@@ -31,6 +36,13 @@ export function useAutoRead(opts: AutoReadOptions) {
   let lastTs = 0;
   let wheelResumeTimer: ReturnType<typeof setTimeout> | null = null;
   let advancing = false;
+  let shortChapterDwellSec = 0;
+
+  function clampedContentRatio(): number {
+    const raw = opts.getPageContentRatio?.();
+    if (raw === undefined || !Number.isFinite(raw)) return 1;
+    return Math.max(0.18, Math.min(1, raw));
+  }
 
   function step(ts: number) {
     if (!active.value) return;
@@ -45,9 +57,12 @@ export function useAutoRead(opts: AutoReadOptions) {
       const scrollPageMode = opts.isScrollPageMode();
 
       if (mode === 'timed') {
-        // 定时翻页（AutoPager.run）：每隔 speedSec 秒按当前翻页动画翻下一页
+        // 定时翻页：稀疏页按内容比例缩短等待（最少 1.5s），满页保持完整 speedSec
         coverProgress.value = 0;
-        timedProgress.value += (dtSec / speedSec) * 100;
+        const effectiveSec = scrollPageMode
+          ? speedSec
+          : Math.max(1.5, speedSec * Math.max(0.22, clampedContentRatio()));
+        timedProgress.value += (dtSec / effectiveSec) * 100;
         if (timedProgress.value >= 100) {
           timedProgress.value = 0;
           if (scrollPageMode) {
@@ -62,22 +77,34 @@ export function useAutoRead(opts: AutoReadOptions) {
           }
         }
       } else {
-        // 连续滚动（1:1 复刻 AutoPager.computeOffset + onDraw）：
-        // - 滚动翻页(isScroll=true)：每 speedSec 秒向上平滑滚动一屏高度
-        // - 左右分页(isScroll=false)：1px 强调色进度线 + 下一页画面从上到下在 speedSec 秒内覆绘盖过当前页，满屏无缝切入下一页
+        // 连续滚动（1:1 复刻 AutoPager.computeOffset + onDraw）
         timedProgress.value = 0;
         if (scrollPageMode) {
           coverProgress.value = 0;
           const viewportH = Math.max(300, el.clientHeight);
-          const pxPerSec = viewportH / speedSec;
-          el.scrollTop += pxPerSec * dtSec;
-          const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 6;
-          if (atBottom) {
-            void triggerAdvance(() => opts.onChapterEnd(), false);
+          const isShortChapter = el.scrollHeight <= el.clientHeight + 8;
+          if (isShortChapter) {
+            // 短章不足一屏：按内容占比停留阅读时间，避免 16ms 直接跳过整章
+            const dwellTarget = Math.max(2, speedSec * clampedContentRatio());
+            shortChapterDwellSec += dtSec;
+            if (shortChapterDwellSec >= dwellTarget) {
+              shortChapterDwellSec = 0;
+              void triggerAdvance(() => opts.onChapterEnd(), false);
+            }
+          } else {
+            shortChapterDwellSec = 0;
+            const pxPerSec = viewportH / speedSec;
+            el.scrollTop += pxPerSec * dtSec;
+            const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 6;
+            if (atBottom) {
+              void triggerAdvance(() => opts.onChapterEnd(), false);
+            }
           }
         } else {
-          coverProgress.value = Math.min(100, coverProgress.value + (dtSec / speedSec) * 100);
-          if (coverProgress.value >= 100) {
+          // 左右分页卷帘：保持恒定行速推进，扫过本页最后一行内容后立即无缝翻下一页（不再空等底部大片空白）
+          const targetPct = Math.max(18, Math.min(100, clampedContentRatio() * 100));
+          coverProgress.value = Math.min(targetPct, coverProgress.value + (dtSec / speedSec) * 100);
+          if (coverProgress.value >= targetPct - 0.05) {
             void triggerAdvance(() => opts.onNextPage(true), true);
           }
         }
@@ -99,10 +126,10 @@ export function useAutoRead(opts: AutoReadOptions) {
       if (resetCoverAfter) {
         coverProgress.value = 0;
       }
+      shortChapterDwellSec = 0;
     } finally {
       lastTs = 0;
       if (resetCoverAfter) {
-        // 卷帘模式无缝瞬切，无需长冷却
         requestAnimationFrame(() => {
           advancing = false;
           lastTs = 0;
@@ -116,12 +143,17 @@ export function useAutoRead(opts: AutoReadOptions) {
     }
   }
 
+  function resetProgress() {
+    coverProgress.value = 0;
+    timedProgress.value = 0;
+    shortChapterDwellSec = 0;
+    lastTs = 0;
+  }
+
   function start() {
     active.value = true;
     paused.value = false;
-    coverProgress.value = 0;
-    timedProgress.value = 0;
-    lastTs = 0;
+    resetProgress();
     window.legado.setKeepScreenOn(true);
     if (rafId === null) rafId = requestAnimationFrame(step);
   }
@@ -129,8 +161,7 @@ export function useAutoRead(opts: AutoReadOptions) {
   function stop() {
     active.value = false;
     paused.value = false;
-    coverProgress.value = 0;
-    timedProgress.value = 0;
+    resetProgress();
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
@@ -192,6 +223,7 @@ export function useAutoRead(opts: AutoReadOptions) {
     resume,
     toggle,
     togglePause,
+    resetProgress,
     notifyUserScroll,
   };
 }

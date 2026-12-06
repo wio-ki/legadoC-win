@@ -140,19 +140,43 @@ export class TtsEngineService {
     segment: StoryboardSegment,
     fallbackEngine: TtsEngineKind,
     fallbackVoiceId: string,
-  ): { engine: TtsEngineKind; voiceId: string; rate?: number } {
+    fallbackScriptEngineId?: string,
+  ): {
+    engine: TtsEngineKind;
+    voiceId: string;
+    scriptEngineId?: string;
+    httpTtsId?: number;
+    styleId?: string;
+    rate?: number;
+  } {
     const bindings: BookTtsVoiceBinding[] = this.store.getTtsVoiceBindings(bookUrl);
 
     if (segment.kind !== 'NARRATION' && segment.speakerName) {
       const charBind = bindings.find(
         (b) => b.targetType === 'character' && b.targetKey === segment.speakerName,
       );
-      if (charBind) return { engine: charBind.engine, voiceId: charBind.voiceId, rate: charBind.rate };
+      if (charBind) {
+        return {
+          engine: charBind.engine,
+          voiceId: charBind.voiceId,
+          scriptEngineId: charBind.scriptEngineId,
+          httpTtsId: charBind.httpTtsId,
+          styleId: charBind.styleId,
+          rate: charBind.rate,
+        };
+      }
 
       const genderKey = segment.speakerGender === 'male' ? 'dialogue_male' : 'dialogue_female';
       const genderBind = bindings.find((b) => b.targetType === genderKey);
       if (genderBind) {
-        return { engine: genderBind.engine, voiceId: genderBind.voiceId, rate: genderBind.rate };
+        return {
+          engine: genderBind.engine,
+          voiceId: genderBind.voiceId,
+          scriptEngineId: genderBind.scriptEngineId,
+          httpTtsId: genderBind.httpTtsId,
+          styleId: genderBind.styleId,
+          rate: genderBind.rate,
+        };
       }
 
       if (fallbackEngine === 'edge') {
@@ -162,15 +186,45 @@ export class TtsEngineService {
         if (segment.speakerGender === 'female') {
           return { engine: 'edge', voiceId: 'zh-CN-XiaoyiNeural' };
         }
+      } else if (fallbackEngine === 'script' && fallbackScriptEngineId) {
+        // Smart gender differentiation within the active V2 script engine (e.g. MiMo 苏打/白桦 vs 冰糖/茉莉)
+        const eng = this.scriptRuntime.getEngineById(fallbackScriptEngineId);
+        const voices = eng?.voices || [];
+        if (voices.length > 1 && (segment.speakerGender === 'male' || segment.speakerGender === 'female')) {
+          const match = voices.find(
+            (v) =>
+              (v.gender || '').toLowerCase() === segment.speakerGender &&
+              v.id !== fallbackVoiceId,
+          ) || voices.find((v) => (v.gender || '').toLowerCase() === segment.speakerGender);
+          if (match) {
+            return {
+              engine: 'script',
+              scriptEngineId: fallbackScriptEngineId,
+              voiceId: match.id,
+              styleId: eng?.activeStyleId,
+            };
+          }
+        }
       }
     }
 
     const narratorBind = bindings.find((b) => b.targetType === 'narrator');
     if (narratorBind) {
-      return { engine: narratorBind.engine, voiceId: narratorBind.voiceId, rate: narratorBind.rate };
+      return {
+        engine: narratorBind.engine,
+        voiceId: narratorBind.voiceId,
+        scriptEngineId: narratorBind.scriptEngineId,
+        httpTtsId: narratorBind.httpTtsId,
+        styleId: narratorBind.styleId,
+        rate: narratorBind.rate,
+      };
     }
 
-    return { engine: fallbackEngine, voiceId: fallbackVoiceId };
+    return {
+      engine: fallbackEngine,
+      voiceId: fallbackVoiceId,
+      scriptEngineId: fallbackEngine === 'script' ? fallbackScriptEngineId : undefined,
+    };
   }
 
   async synthesize(opts: SynthesizeOptions): Promise<SynthesizeResult> {

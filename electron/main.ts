@@ -593,7 +593,15 @@ function registerIpcHandlers() {
       segment: StoryboardSegment,
       fallbackEngine: TtsEngineKind,
       fallbackVoiceId: string,
-    ) => ttsEngine.resolveVoiceForSegment(bookUrl, segment, fallbackEngine, fallbackVoiceId),
+      fallbackScriptEngineId?: string,
+    ) =>
+      ttsEngine.resolveVoiceForSegment(
+        bookUrl,
+        segment,
+        fallbackEngine,
+        fallbackVoiceId,
+        fallbackScriptEngineId,
+      ),
   );
 
   // Cache Manager
