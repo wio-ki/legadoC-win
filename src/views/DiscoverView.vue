@@ -355,11 +355,21 @@ async function selectSource(url: string) {
         exploreForm[c.title] = c.default ?? c.chars?.[0] ?? '';
       }
     }
-    const firstLink = categories.value.find(
+    const candidateLinks = categories.value.filter(
       (c) => (!c.type || c.type === 'link') && c.url && !c.url.includes('{{java.'),
     );
+    const firstLink = candidateLinks[0];
     if (firstLink) {
       await selectCategory(firstLink.url);
+      // 若首个默认分类为空（如未同步云端书架的「晴天书架」），自动回退到首个非书架推荐分类，避免切换漫画/听书后首屏空白
+      if (books.value.length === 0 && candidateLinks.length > 1) {
+        const fallbackLink = candidateLinks.find(
+          (c, idx) => idx > 0 && !/书架|历史|收藏|我的/.test(c.title),
+        );
+        if (fallbackLink) {
+          await selectCategory(fallbackLink.url);
+        }
+      }
     }
   } catch (e) {
     store.toast(`加载发现分类失败: ${(e as Error).message}`, 'error');

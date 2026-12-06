@@ -149,9 +149,12 @@
                     class="rd-content-img"
                     :class="{ 'manga-img': isMangaMode }"
                     :loading="isMangaMode ? 'lazy' : 'eager'"
+                    referrerpolicy="no-referrer"
                     :alt="img.alt || ''"
                     @load="() => recalcPagination()"
-                    @click.stop="onContentImageClick(img)"
+                    @error="() => recalcPagination()"
+                    @click="onNormalImageClick($event, img)"
+                    @dblclick.stop="openLightbox(img.src)"
                   />
                 </template>
               </div>
@@ -421,6 +424,10 @@
       :remaining-timer-sec="tts.remainingTimerSec.value"
       :active-engine-label="activeTtsEngineLabel"
       :source-audio-url="chapterAudioUrl"
+      :is-source-audio-book="isSourceAudioBookMode"
+      :loading="loadingChapter"
+      :load-error="loadError"
+      :initial-pos-sec="chapterIndex === (book?.durChapterIndex || 0) ? (book?.durChapterPos || 0) : 0"
       @close="isSourceAudioBookMode ? exitReader() : (activeSheet = null)"
       @open-aloud-sheet="activeSheet = 'aloud'"
       @open-book-info="openCurrentBookInfo"
@@ -438,6 +445,7 @@
       @open-toc="openTocSheet('toc')"
       @source-audio-ended="onSourceAudioEnded"
       @source-audio-error="onSourceAudioError"
+      @audio-progress="saveVideoProgress"
     />
 
     <!-- 5. 阅读界面设置（ReadStyleDialog 三 Tab 1:1） -->
@@ -914,7 +922,9 @@ const rootStyle = computed(() => ({
 // 1:1 对齐 ReadView.kt: isScroll = (pageAnim == scroll)；漫画自动切换上下连续滚动；短剧切换原生视频播放器；有声书切沉浸听书页
 const isVideoMode = computed(() => Boolean(chapterVideoUrl.value) || book.value?.mediaType === 3);
 const isSourceAudioBookMode = computed(
-  () => !isVideoMode.value && Boolean(chapterAudioUrl.value) && (book.value?.mediaType === 1 || paragraphs.value.length === 0),
+  () =>
+    !isVideoMode.value &&
+    (book.value?.mediaType === 1 || (Boolean(chapterAudioUrl.value) && paragraphs.value.length === 0)),
 );
 const isMangaMode = computed(() => !isVideoMode.value && !isSourceAudioBookMode.value && book.value?.mediaType === 2);
 const isScrollPageMode = computed(() => isMangaMode.value || store.settings.pageAnim === 'scroll');
@@ -1636,7 +1646,9 @@ async function loadChapter(
       window.legado.syncBookProgressToWebDav(latestBook.bookUrl).catch(() => undefined);
     }
   } catch (e) {
-    loadError.value = `章节正文加载失败：${(e as Error).message}`;
+    const rawMsg = (e as Error).message || '未知错误';
+    const cleanMsg = rawMsg.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '');
+    loadError.value = `章节加载失败：${cleanMsg}`;
     loadingChapter.value = false;
     // 1:1 MoreConfigDialog 自动换源：正文加载失败时自动尝试搜索可用备源
     if (store.settings.autoChangeSource && book.value && book.value.origin !== 'loc_book') {
@@ -2044,6 +2056,13 @@ async function jumpToSearchMatch(m: { chapterIndex: number; paragraphIndex: numb
 function paragraphImages(p: ParsedChapterParagraphDto): RichContentImage[] {
   if (p.richImages && p.richImages.length > 0) return p.richImages;
   return (p.images || []).map((src) => ({ src, kind: 'normal' as const }));
+}
+
+function onNormalImageClick(ev: MouseEvent, img: RichContentImage) {
+  // 漫画模式下单击让事件冒泡触发阅读菜单，双击才进入灯箱放大；小说正文插图单击直接放大预览
+  if (isMangaMode.value) return;
+  ev.stopPropagation();
+  void onContentImageClick(img);
 }
 
 async function onContentImageClick(img: RichContentImage) {
@@ -2602,6 +2621,25 @@ function onWindowResize() {
   recalcPagination(anchor ? { anchorParagraph: anchor } : undefined);
 }
 
+watch(
+  () => store.activeBookUrl,
+  (nextUrl, prevUrl) => {
+    if (!nextUrl || nextUrl === prevUrl) return;
+    autoRead.stop();
+    tts.stop();
+    activeSheet.value = null;
+    chapterAudioUrl.value = undefined;
+    chapterVideoUrl.value = undefined;
+    paragraphs.value = [];
+    chapters.value = [];
+    currentPage.value = 0;
+    totalPages.value = 1;
+    loadError.value = '';
+    nextChapterPreload.value = null;
+    void initReader();
+  },
+);
+
 onMounted(() => {
   updateClock();
   clockTimer = setInterval(updateClock, 15000);
@@ -2922,13 +2960,18 @@ onBeforeUnmount(() => {
 .rd-content-img {
   max-width: 100%;
   max-height: 76vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
   border-radius: 8px;
   cursor: zoom-in;
   display: block;
+  break-inside: avoid;
 }
 
 .rd-content-img.manga-img {
   width: 100%;
+  height: auto;
   max-height: none;
   border-radius: 0;
   cursor: default;

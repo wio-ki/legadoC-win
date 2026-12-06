@@ -11,8 +11,7 @@
     <audio
       v-if="isSourceAudio"
       ref="audioRef"
-      :src="sourceAudioUrl"
-      autoplay
+      preload="auto"
       @loadedmetadata="onAudioMeta"
       @timeupdate="onAudioTime"
       @play="audioPlaying = true"
@@ -21,7 +20,7 @@
       @playing="audioBuffering = false"
       @canplay="audioBuffering = false"
       @ended="$emit('source-audio-ended')"
-      @error="$emit('source-audio-error')"
+      @error="onAudioElError"
     />
 
     <!-- 顶栏 -->
@@ -34,7 +33,7 @@
         <div class="ia-ch-title">
           {{ chapterTitle }}
           <span v-if="!isSourceAudio && currentSpeaker"> · {{ currentSpeaker }}</span>
-          <span v-else-if="isSourceAudio && audioBuffering"> · 缓冲中...</span>
+          <span v-else-if="isSourceAudio && (loading || audioBuffering)"> · {{ loading ? '解析音频中...' : '缓冲中...' }}</span>
         </div>
       </div>
       <button
@@ -79,6 +78,26 @@
         </div>
         <div v-if="isSourceAudio && !paragraphs.length" class="ia-audio-sub">
           {{ book?.author || book?.originName || '' }}
+        </div>
+        <div v-if="isSourceAudio && effectiveAudioError" class="ia-audio-err">
+          <span>{{ effectiveAudioError }}</span>
+          <button class="ia-retry-btn" @click="$emit('refresh-chapter')">刷新音频链接</button>
+        </div>
+        <div v-if="isSourceAudio" class="ia-vol-row">
+          <button class="ia-vol-btn" :title="audioMuted ? '取消静音' : '静音'" @click="toggleAudioMute">
+            <VolumeX v-if="audioMuted || audioVolume === 0" :size="16" />
+            <Volume2 v-else :size="16" />
+          </button>
+          <input
+            type="range"
+            class="ia-vol-slider"
+            min="0"
+            max="1"
+            step="0.05"
+            :value="audioMuted ? 0 : audioVolume"
+            @input="onAudioVolumeInput"
+          />
+          <span class="ia-vol-pct">{{ audioMuted ? '0%' : `${Math.round(audioVolume * 100)}%` }}</span>
         </div>
       </div>
 
@@ -189,7 +208,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   ArrowLeft,
   Clock,
@@ -205,6 +224,8 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Volume2,
+  VolumeX,
 } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
 import type { Book } from '../../../shared/types';
@@ -221,6 +242,10 @@ const props = defineProps<{
   remainingTimerSec: number;
   activeEngineLabel?: string;
   sourceAudioUrl?: string;
+  isSourceAudioBook?: boolean;
+  loading?: boolean;
+  loadError?: string;
+  initialPosSec?: number;
 }>();
 
 const emit = defineEmits<{
@@ -241,7 +266,30 @@ const emit = defineEmits<{
   (e: 'open-toc'): void;
   (e: 'source-audio-ended'): void;
   (e: 'source-audio-error'): void;
+  (e: 'audio-progress', seconds: number): void;
 }>();
+
+const AUDIO_VOL_KEY = 'legadoc_audio_volume';
+const AUDIO_MUTED_KEY = 'legadoc_audio_muted';
+function readSavedAudioVolume(): number {
+  try {
+    const raw = localStorage.getItem(AUDIO_VOL_KEY);
+    if (raw !== null) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 0 && n <= 1) return n;
+    }
+  } catch {
+    // ignore
+  }
+  return 0.45;
+}
+function readSavedAudioMuted(): boolean {
+  try {
+    return localStorage.getItem(AUDIO_MUTED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 const store = useAppStore();
 const lyricRef = ref<HTMLElement | null>(null);
@@ -252,10 +300,15 @@ const audioBuffering = ref(false);
 const audioCurrentTime = ref(0);
 const audioDuration = ref(0);
 const audioRate = ref(1.0);
+const audioVolume = ref(readSavedAudioVolume());
+const audioMuted = ref(readSavedAudioMuted());
+const audioLocalError = ref('');
 const audioTimerSec = ref(0);
 let audioTimerHandle: ReturnType<typeof setInterval> | null = null;
+let lastSavedAudioSec = 0;
 
-const isSourceAudio = computed(() => Boolean(props.sourceAudioUrl));
+const isSourceAudio = computed(() => Boolean(props.isSourceAudioBook || props.sourceAudioUrl));
+const effectiveAudioError = computed(() => props.loadError || audioLocalError.value);
 const effectivePlaying = computed(() => (isSourceAudio.value ? audioPlaying.value : props.playing));
 const effectivePaused = computed(() => (isSourceAudio.value ? !audioPlaying.value : props.paused));
 const effectiveRate = computed(() => (isSourceAudio.value ? audioRate.value : store.settings.ttsRate));
@@ -287,16 +340,91 @@ function formatClock(sec: number) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function applyAudioPrefs(el: HTMLAudioElement) {
+  el.volume = audioVolume.value;
+  el.muted = audioMuted.value;
+  el.playbackRate = audioRate.value;
+}
+
+function attachAudioUrl(url?: string) {
+  audioLocalError.value = '';
+  audioCurrentTime.value = 0;
+  audioDuration.value = 0;
+  lastSavedAudioSec = 0;
+  const el = audioRef.value;
+  if (!el) return;
+  if (!url) {
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+    audioPlaying.value = false;
+    audioBuffering.value = false;
+    return;
+  }
+  audioBuffering.value = true;
+  applyAudioPrefs(el);
+  el.src = url;
+  el.load();
+  el.play().catch(() => undefined);
+}
+
 function onAudioMeta() {
   const el = audioRef.value;
   if (!el) return;
+  audioLocalError.value = '';
   audioDuration.value = Number.isFinite(el.duration) ? el.duration : 0;
-  el.playbackRate = audioRate.value;
+  applyAudioPrefs(el);
+  if (props.initialPosSec && props.initialPosSec > 3 && props.initialPosSec < audioDuration.value - 5) {
+    el.currentTime = props.initialPosSec;
+  }
   el.play().catch(() => undefined);
 }
 
 function onAudioTime() {
-  if (audioRef.value) audioCurrentTime.value = audioRef.value.currentTime || 0;
+  const el = audioRef.value;
+  if (!el) return;
+  audioCurrentTime.value = el.currentTime || 0;
+  if (Math.abs(audioCurrentTime.value - lastSavedAudioSec) >= 5) {
+    lastSavedAudioSec = audioCurrentTime.value;
+    emit('audio-progress', Math.floor(audioCurrentTime.value));
+  }
+}
+
+function onAudioElError() {
+  audioPlaying.value = false;
+  audioBuffering.value = false;
+  const code = audioRef.value?.error?.code;
+  audioLocalError.value = code
+    ? `音频加载失败（错误码 ${code}），可尝试刷新音频链接`
+    : '音频加载失败，可尝试刷新音频链接';
+  emit('source-audio-error');
+}
+
+function toggleAudioMute() {
+  audioMuted.value = !audioMuted.value;
+  try {
+    localStorage.setItem(AUDIO_MUTED_KEY, audioMuted.value ? '1' : '0');
+  } catch {
+    // ignore
+  }
+  if (audioRef.value) audioRef.value.muted = audioMuted.value;
+}
+
+function onAudioVolumeInput(ev: Event) {
+  const val = Number((ev.target as HTMLInputElement).value);
+  if (!Number.isFinite(val)) return;
+  audioVolume.value = Math.max(0, Math.min(1, val));
+  audioMuted.value = audioVolume.value === 0;
+  try {
+    localStorage.setItem(AUDIO_VOL_KEY, String(audioVolume.value));
+    localStorage.setItem(AUDIO_MUTED_KEY, audioMuted.value ? '1' : '0');
+  } catch {
+    // ignore
+  }
+  if (audioRef.value) {
+    audioRef.value.volume = audioVolume.value;
+    audioRef.value.muted = audioMuted.value;
+  }
 }
 
 function onAudioSeek(ev: Event) {
@@ -373,11 +501,17 @@ function onSlide(ev: Event) {
 
 watch(
   () => props.sourceAudioUrl,
-  () => {
-    audioCurrentTime.value = 0;
-    audioDuration.value = 0;
+  (url) => {
+    void nextTick(() => attachAudioUrl(url));
   },
+  { immediate: true },
 );
+
+onMounted(() => {
+  if (props.sourceAudioUrl) {
+    attachAudioUrl(props.sourceAudioUrl);
+  }
+});
 
 watch(
   () => props.currentParagraph,
@@ -699,5 +833,67 @@ onBeforeUnmount(() => {
   to {
     transform: rotate(360deg);
   }
+}
+
+.ia-audio-err {
+  margin-top: 8px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: rgba(239, 68, 68, 0.22);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fee2e2;
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.ia-retry-btn {
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ia-retry-btn:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.ia-vol-row {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ia-vol-btn {
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.86);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 2px;
+}
+
+.ia-vol-slider {
+  width: 96px;
+  accent-color: var(--lc-accent);
+  cursor: pointer;
+}
+
+.ia-vol-pct {
+  min-width: 34px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
 }
 </style>

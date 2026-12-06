@@ -259,13 +259,44 @@ const emit = defineEmits<{
 const playerRootRef = ref<HTMLElement | null>(null);
 const videoRef = ref<HTMLVideoElement | null>(null);
 
+const VIDEO_VOL_KEY = 'legadoc_video_volume';
+const VIDEO_MUTED_KEY = 'legadoc_video_muted';
+function readSavedVideoVolume(): number {
+  try {
+    const raw = localStorage.getItem(VIDEO_VOL_KEY);
+    if (raw !== null) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 0 && n <= 1) return n;
+    }
+  } catch {
+    // ignore
+  }
+  // 初次打开短剧使用舒适的 35% 默认音量，避免 100% 满音量突兀刺耳
+  return 0.35;
+}
+function readSavedVideoMuted(): boolean {
+  try {
+    return localStorage.getItem(VIDEO_MUTED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function persistVideoAudioPrefs(vol: number, isMuted: boolean) {
+  try {
+    localStorage.setItem(VIDEO_VOL_KEY, String(vol));
+    localStorage.setItem(VIDEO_MUTED_KEY, isMuted ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
+
 const playing = ref(false);
 const buffering = ref(false);
 const duration = ref(0);
 const currentTime = ref(0);
 const bufferedPercent = ref(0);
-const volume = ref(1);
-const muted = ref(false);
+const volume = ref(readSavedVideoVolume());
+const muted = ref(readSavedVideoMuted());
 const playbackRate = ref(1);
 const autoNext = ref(true);
 const fitMode = ref<'contain' | 'cover'>('contain');
@@ -331,6 +362,9 @@ function attachSource(url: string) {
   if (!el || !url) return;
 
   buffering.value = true;
+  // 播放前立即应用保存的音量与静音设置，杜绝首帧按 100% 音量爆音
+  el.volume = volume.value;
+  el.muted = muted.value;
   const isM3u8 = /\.m3u8(\?|$|#)/i.test(url);
 
   if (isM3u8 && Hls.isSupported()) {
@@ -338,6 +372,8 @@ function attachSource(url: string) {
     hls.loadSource(url);
     hls.attachMedia(el);
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      el.volume = volume.value;
+      el.muted = muted.value;
       el.playbackRate = playbackRate.value;
       el.play().catch(() => undefined);
     });
@@ -349,6 +385,8 @@ function attachSource(url: string) {
   } else {
     el.src = url;
     el.load();
+    el.volume = volume.value;
+    el.muted = muted.value;
     el.playbackRate = playbackRate.value;
     el.play().catch(() => undefined);
   }
@@ -489,17 +527,25 @@ function cycleSpeed() {
 
 function toggleMute() {
   muted.value = !muted.value;
+  persistVideoAudioPrefs(volume.value, muted.value);
   if (videoRef.value) videoRef.value.muted = muted.value;
+  showNotice(muted.value ? '已静音' : `音量 ${Math.round(volume.value * 100)}%`);
 }
 
-function onVolumeInput(ev: Event) {
-  const val = Number((ev.target as HTMLInputElement).value);
-  volume.value = Math.max(0, Math.min(1, val));
+function setVolume(val: number, announce = false) {
+  volume.value = Math.round(Math.max(0, Math.min(1, val)) * 100) / 100;
   muted.value = volume.value === 0;
+  persistVideoAudioPrefs(volume.value, muted.value);
   if (videoRef.value) {
     videoRef.value.volume = volume.value;
     videoRef.value.muted = muted.value;
   }
+  if (announce) showNotice(muted.value ? '已静音' : `音量 ${Math.round(volume.value * 100)}%`);
+}
+
+function onVolumeInput(ev: Event) {
+  const val = Number((ev.target as HTMLInputElement).value);
+  if (Number.isFinite(val)) setVolume(val);
 }
 
 function toggleFitMode() {
@@ -571,6 +617,15 @@ function onKeyDown(ev: KeyboardEvent) {
     emit('next-chapter');
   } else if (ev.key === 'p' || ev.key === 'P') {
     emit('prev-chapter');
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    setVolume((muted.value ? 0 : volume.value) + 0.05, true);
+  } else if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    setVolume((muted.value ? 0 : volume.value) - 0.05, true);
+  } else if (ev.key === 'm' || ev.key === 'M') {
+    ev.preventDefault();
+    toggleMute();
   } else if (ev.key === 'f' || ev.key === 'F') {
     void toggleFullscreen();
   } else if (ev.key === 'Escape') {
@@ -583,6 +638,10 @@ function onKeyDown(ev: KeyboardEvent) {
 }
 
 onMounted(() => {
+  if (videoRef.value) {
+    videoRef.value.volume = volume.value;
+    videoRef.value.muted = muted.value;
+  }
   if (props.videoUrl) attachSource(props.videoUrl);
   window.addEventListener('keydown', onKeyDown);
   document.addEventListener('fullscreenchange', onFullscreenChange);

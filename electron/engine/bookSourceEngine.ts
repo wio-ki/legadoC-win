@@ -22,7 +22,7 @@ import {
   resolveUrl,
   type RuleContext,
 } from './ruleParser';
-import { fetchWithWebView, registerMediaHeaders } from './webViewFetcher';
+import { fetchWithWebView, registerAudioMediaUrl, registerMediaHeaders } from './webViewFetcher';
 import { LegadoJsRuntime, type JsExecutionOutcome } from './legadoJsRuntime';
 import type { BrowserWindow } from 'electron';
 import type { LegadoStore } from '../store';
@@ -120,27 +120,76 @@ export function parseLegadoUrlAndOptions(raw: string): ParsedLegadoUrlOptions {
   };
 }
 
-/** 从 `<img ...>` 属性串中安全提取 src 值（兼容 src="..." 内嵌套未转义双引号 JSON 的阅读C 书源语法） */
+function decodeHtmlUrlEntities(url: string): string {
+  if (!url || !url.includes('&')) return url;
+  return url
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    });
+}
+
+/**
+ * 从 `<img ...>` 属性串中安全提取 src 值：
+ * 1) 正常属性 `<img src="https://...?a=1&amp;b=2" width="760" height="1140">` 在首个合法闭合引号处停止（不再误吞后续 width/height）
+ * 2) 兼容阅读C 书源在 `src="url,{"click":"...","style":"text"}"` 中内嵌未转义引号的尾缀 JSON（追踪 `{...}` 大括号深度）
+ */
 function extractImgAttrSrc(attrs: string): string {
   const m = attrs.match(/\bsrc\s*=\s*(['"])/i);
   if (!m || m.index === undefined) return '';
   const quote = m[1];
   const start = m.index + m[0].length;
   const rest = attrs.slice(start);
-  // Find closing quote that is followed by end-of-attrs, `/`, or ` attr=`
-  // Search from right to left so nested quotes inside `,{...}` are preserved!
-  for (let i = rest.length - 1; i >= 0; i--) {
-    if (rest[i] === quote) {
-      const tail = rest.slice(i + 1).trim();
-      if (
-        tail === '' ||
-        tail === '/' ||
-        /^[a-zA-Z_:][a-zA-Z0-9_.:-]*\s*=/.test(tail)
-      ) {
+
+  const isAttrCloseTail = (tailRaw: string): boolean => {
+    const tail = tailRaw.trim();
+    return (
+      tail === '' ||
+      tail === '/' ||
+      /^[a-zA-Z_:][a-zA-Z0-9_.:-]*(\s*=|\s|\/|$)/.test(tail)
+    );
+  };
+
+  let braceDepth = 0;
+  let fallbackEnd = -1;
+  for (let i = 0; i < rest.length; i++) {
+    const ch = rest[i];
+    if (ch === '\\' && braceDepth > 0) {
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth++;
+      continue;
+    }
+    if (ch === '}' && braceDepth > 0) {
+      braceDepth--;
+      continue;
+    }
+    if (ch === quote) {
+      const tailRaw = rest.slice(i + 1);
+      const validBoundary =
+        tailRaw === '' ||
+        /^\s*\/?\s*$/.test(tailRaw) ||
+        (/^\s+/.test(tailRaw) && isAttrCloseTail(tailRaw));
+      if (braceDepth === 0 && validBoundary) {
         return rest.slice(0, i);
+      }
+      if (fallbackEnd < 0 && validBoundary) {
+        fallbackEnd = i;
       }
     }
   }
+  if (fallbackEnd >= 0) return rest.slice(0, fallbackEnd);
   const simpleEnd = rest.indexOf(quote);
   return simpleEnd >= 0 ? rest.slice(0, simpleEnd) : rest;
 }
@@ -201,10 +250,23 @@ function looksLikeVideoUrl(url: string): boolean {
   );
 }
 
+function extractSearchMatchKey(rawKeyword: string): string {
+  let k = (rawKeyword || '').trim();
+  if (k.length >= 2 && /[a-zA-Z]/.test(k[0]) && (k[1] === ':' || k[1] === '：')) {
+    k = k.slice(2);
+  }
+  const atIdx = k.lastIndexOf('@');
+  if (atIdx > 0) {
+    k = k.slice(0, atIdx);
+  }
+  return k.trim().toLowerCase();
+}
+
 function cleanAndRegisterMediaUrl(baseUrl: string, rawUrl?: string): { url: string; headers?: Record<string, string> } {
   if (!rawUrl || !rawUrl.trim()) return { url: '' };
   const parsed = parseLegadoUrlAndOptions(rawUrl);
-  const resolved = parsed.url ? resolveUrl(baseUrl, parsed.url) : '';
+  const decodedUrl = decodeHtmlUrlEntities(parsed.url);
+  const resolved = decodedUrl ? resolveUrl(baseUrl, decodedUrl) : '';
   if (resolved && parsed.options.headers) {
     registerMediaHeaders(resolved, parsed.options.headers);
   }
@@ -312,10 +374,16 @@ export class BookSourceEngine {
       }
     }
 
+    const matchKey = extractSearchMatchKey(keyword);
     return Array.from(grouped.values()).sort((a, b) => {
-      const aExact = a.name.toLowerCase() === keyword.trim().toLowerCase() ? 1 : 0;
-      const bExact = b.name.toLowerCase() === keyword.trim().toLowerCase() ? 1 : 0;
+      const aName = a.name.toLowerCase();
+      const bName = b.name.toLowerCase();
+      const aExact = matchKey && (aName === matchKey || (a.author || '').toLowerCase() === matchKey) ? 1 : 0;
+      const bExact = matchKey && (bName === matchKey || (b.author || '').toLowerCase() === matchKey) ? 1 : 0;
       if (aExact !== bExact) return bExact - aExact;
+      const aContains = matchKey && (aName.includes(matchKey) || (a.author || '').toLowerCase().includes(matchKey)) ? 1 : 0;
+      const bContains = matchKey && (bName.includes(matchKey) || (b.author || '').toLowerCase().includes(matchKey)) ? 1 : 0;
+      if (aContains !== bContains) return bContains - aContains;
       return (b.origins?.length || 1) - (a.origins?.length || 1);
     });
   }
@@ -1096,6 +1164,7 @@ export class BookSourceEngine {
     book: Book,
     chapter: BookChapter,
     forceRefresh = false,
+    retryAttempt = 0,
   ): Promise<{
     rawContent: string;
     cleanText: string;
@@ -1107,18 +1176,24 @@ export class BookSourceEngine {
   }> {
     let cached = !forceRefresh ? this.store.getChapterContent(book.bookUrl, chapter.index) : null;
     if (cached !== null) {
-      // Signed video/audio CDN URLs expire after ~20-30 min; auto-refresh stale media cache
+      // 对齐 Android BookContent.kt：空缓存文件绝不视为有效命中，强制重新拉取
       const trimmed = cached.trim();
-      const isMediaCache =
-        book.mediaType === 3 ||
-        book.mediaType === 1 ||
-        trimmed.startsWith('[VIDEO_URL]') ||
-        trimmed.startsWith('[AUDIO_URL]') ||
-        looksLikeVideoUrl(trimmed);
-      if (isMediaCache && book.origin !== 'loc_book') {
-        const mtime = this.store.getChapterContentMtime(book.bookUrl, chapter.index);
-        if (mtime > 0 && Date.now() - mtime > MEDIA_URL_CACHE_TTL_MS) {
-          cached = null;
+      if (!trimmed) {
+        cached = null;
+      } else {
+        // Signed video/audio CDN URLs expire after ~20-30 min; auto-refresh stale media cache
+        const isMediaCache =
+          book.mediaType === 3 ||
+          book.mediaType === 1 ||
+          trimmed.startsWith('[VIDEO_URL]') ||
+          trimmed.startsWith('[AUDIO_URL]') ||
+          looksLikeVideoUrl(trimmed) ||
+          looksLikeAudioUrl(trimmed, false);
+        if (isMediaCache && book.origin !== 'loc_book') {
+          const mtime = this.store.getChapterContentMtime(book.bookUrl, chapter.index);
+          if (mtime > 0 && Date.now() - mtime > MEDIA_URL_CACHE_TTL_MS) {
+            cached = null;
+          }
         }
       }
     }
@@ -1226,7 +1301,17 @@ export class BookSourceEngine {
     } else if (audioUrl && !joined.includes(audioUrl)) {
       finalContent = `[AUDIO_URL]${audioUrl}\n${joined}`;
     }
-    this.store.saveChapterContent(book.bookUrl, chapter.index, finalContent);
+    // 对齐 Android BookContent.kt:204-208：绝不把空正文/空音频写入缓存，避免永久毒化章节
+    if (!chapter.isVolume && !finalContent.trim() && !audioUrl && !videoUrl) {
+      if (retryAttempt < 1) {
+        await new Promise((r) => setTimeout(r, 450));
+        return this.fetchChapterContent(book, chapter, true, retryAttempt + 1);
+      }
+      throw new Error('书源返回内容为空，请点击刷新重试');
+    }
+    if (finalContent.trim()) {
+      this.store.saveChapterContent(book.bookUrl, chapter.index, finalContent);
+    }
     return this.postProcessChapter(book, chapter, finalContent);
   }
 
@@ -1262,6 +1347,7 @@ export class BookSourceEngine {
     if (audioMatch) {
       const cleaned = cleanAndRegisterMediaUrl(chapter.baseUrl || chapter.url, audioMatch[1].trim());
       audioUrl = cleaned.url;
+      if (audioUrl) registerAudioMediaUrl(audioUrl);
       mediaHeaders = cleaned.headers;
       working = working.slice(audioMatch[0].length);
     }
@@ -1272,8 +1358,17 @@ export class BookSourceEngine {
     if (!audioUrl && !videoUrl && looksLikeAudioUrl(trimmedWorking, book.mediaType === 1)) {
       const cleaned = cleanAndRegisterMediaUrl(chapter.baseUrl || chapter.url, trimmedWorking);
       audioUrl = cleaned.url;
+      if (audioUrl) registerAudioMediaUrl(audioUrl);
       mediaHeaders = cleaned.headers;
       working = '';
+      if (book.mediaType !== 1 || (book.type & BookType.audio) === 0) {
+        updatedBook = {
+          ...book,
+          type: (book.type & ~BookType.text) | BookType.audio,
+          mediaType: 1,
+        };
+        this.store.saveBook(updatedBook);
+      }
     } else if (
       !videoUrl &&
       !audioUrl &&
@@ -1357,10 +1452,11 @@ export class BookSourceEngine {
         if (!rawSrc) return '';
 
         const parsed = parseLegadoUrlAndOptions(rawSrc);
-        const cleanSrc = parsed.url
-          ? /^data:/i.test(parsed.url)
-            ? parsed.url
-            : resolveUrl(baseUrl, parsed.url)
+        const decodedUrl = decodeHtmlUrlEntities(parsed.url);
+        const cleanSrc = decodedUrl
+          ? /^data:/i.test(decodedUrl)
+            ? decodedUrl
+            : resolveUrl(baseUrl, decodedUrl)
           : '';
         if (!cleanSrc) return '';
 

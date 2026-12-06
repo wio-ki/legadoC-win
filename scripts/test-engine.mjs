@@ -632,3 +632,67 @@ test('TTS text filtering skips ellipsis/punctuation-only lines, strips XML contr
   assert.equal(res.mimeType, 'audio/wav');
   assert.ok(Buffer.from(res.audioBase64, 'base64').subarray(0, 4).toString('ascii') === 'RIFF');
 });
+
+test('postProcessChapter accurately extracts novel inline images with width/height/&amp;, manga images, and auto-upgrades audio book URLs', () => {
+  const store = new LegadoStore(path.join(tmpDir, 'media-fix-db'));
+  const engine = new BookSourceEngine(store);
+
+  const novelBook = {
+    bookUrl: 'https://demo/novel-img',
+    tocUrl: '',
+    origin: 'src1',
+    originName: '光遇聚合',
+    name: '测试小说插图',
+    author: '作者',
+    type: 8,
+    mediaType: 0,
+    group: 0,
+    latestChapterTime: 1,
+    lastCheckTime: 1,
+    lastCheckCount: 0,
+    totalChapterNum: 1,
+    durChapterIndex: 0,
+    durChapterPos: 0,
+    durChapterTime: 1,
+    canUpdate: true,
+    order: 0,
+    originOrder: 0,
+  };
+  const ch = { url: 'https://demo/c34', baseUrl: 'https://demo/c34', title: '第34章', bookUrl: novelBook.bookUrl, index: 33 };
+  const rawNovel = [
+    `<p>直接扎入了突厥部！<img src="data:image/svg+xml;base64,${Buffer.from('<svg><text>13</text></svg>').toString('base64')},{"click":"showCmt('https://v1.example.com/p','番茄','段评')","style":"text"}"></p>`,
+    '<img src="http://p3-reading-sign.fqnovelpic.com/novel-pic-r/327a4b0691e9921f4837582fcaae56e2~tplv-noop.jpeg?lk3s=8d963091&amp;x-expires=1891150525&amp;x-signature=%2BJ1G6%3D" width="760" height="1140">',
+    '<p>这一万先头骑兵如虎入羊群。</p>',
+    `<img src="https://v1.example.com/chapter_review_svg?img=1,{'type':'qtbzs',"click":"showCmt('https://v1.example.com/r','番茄','本章说')",'style':'FULL'}">`,
+  ].join('\n');
+
+  const resNovel = engine.postProcessChapter(novelBook, ch, rawNovel);
+  assert.equal(resNovel.paragraphs[0].bubbles.length, 1);
+  assert.equal(resNovel.paragraphs[0].bubbles[0].count, 13);
+  assert.equal(resNovel.paragraphs[1].images.length, 1);
+  assert.equal(
+    resNovel.paragraphs[1].images[0],
+    'http://p3-reading-sign.fqnovelpic.com/novel-pic-r/327a4b0691e9921f4837582fcaae56e2~tplv-noop.jpeg?lk3s=8d963091&x-expires=1891150525&x-signature=%2BJ1G6%3D',
+  );
+  assert.equal(resNovel.paragraphs[3].richImages[0].kind, 'chapter_review');
+
+  // Manga self-closing <img> with width/height
+  const mangaRaw = '<img src="https://p6-novel.byteimg.com/origin/novel-pic/d6e57aeb75907e664a6cc0509c0d8f21" width="1280" height="2275" />\n<img src="https://p6-novel.byteimg.com/origin/novel-pic/dbfb00836c86a7c1494c36caa225b415" width="1280" height="2275" />';
+  const resManga = engine.postProcessChapter({ ...novelBook, type: 64, mediaType: 2 }, ch, mangaRaw);
+  assert.equal(resManga.paragraphs.length, 2);
+  assert.equal(resManga.paragraphs[0].images[0], 'https://p6-novel.byteimg.com/origin/novel-pic/d6e57aeb75907e664a6cc0509c0d8f21');
+  assert.equal(resManga.paragraphs[1].images[0], 'https://p6-novel.byteimg.com/origin/novel-pic/dbfb00836c86a7c1494c36caa225b415');
+
+  // Audio book direct URL hosted on VOD CDN with mime_type=audio_mpeg auto-upgrades mediaType -> 1
+  const audioBook = { ...novelBook, bookUrl: 'https://demo/audio-book', type: 8, mediaType: 0 };
+  store.saveBook(audioBook);
+  const resAudio = engine.postProcessChapter(
+    audioBook,
+    ch,
+    'https://v5-novelapp.fqnovelvod.com/abc/video/tos/cn/xyz/?a=1967&mime_type=audio_mpeg&qs=13',
+  );
+  assert.ok(resAudio.audioUrl?.includes('mime_type=audio_mpeg'));
+  assert.equal(resAudio.videoUrl, undefined);
+  assert.equal(resAudio.updatedBook?.mediaType, 1);
+  assert.equal(resAudio.updatedBook?.type, 32);
+});

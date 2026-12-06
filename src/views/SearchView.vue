@@ -22,8 +22,11 @@
         </button>
       </div>
 
-      <button class="lc-btn primary sm" :disabled="searching" @click="doSearch">
-        {{ searching ? '搜索中' : '搜索' }}
+      <button
+        class="lc-btn primary sm"
+        @click="searching || loadingMore ? stopSearch() : doSearch()"
+      >
+        {{ searching || loadingMore ? '停止' : '搜索' }}
       </button>
 
       <button class="lc-icon-btn" title="搜索选项" @click.stop="menuOpen = !menuOpen">
@@ -99,9 +102,9 @@
       </section>
     </div>
 
-    <!-- 搜索结果列表（item_search.xml 1:1：封面 + 绿点 + 书名 + 源数角标 + 作者 + Labels + 最新 + 3行简介） -->
-    <div v-else class="search-results lc-scroll">
-      <div v-if="searching" class="lc-empty">
+    <!-- 搜索结果列表（item_search.xml 1:1：封面 + 绿点 + 书名 + 源数角标 + 作者 + Labels + 最新 + 3行简介 + 滚动自动翻页） -->
+    <div v-else ref="resultsScrollRef" class="search-results lc-scroll" @scroll="onResultsScroll">
+      <div v-if="searching && results.length === 0" class="lc-empty">
         <div>正在并发搜索 {{ activeTargetSources.length }} 个书源{{ selectedGroup ? `（分组：${selectedGroup}）` : '' }}...</div>
       </div>
 
@@ -114,6 +117,13 @@
       </div>
 
       <div v-else class="res-list">
+        <div class="res-status-bar">
+          <span>共 {{ displayedResults.length }} 条结果 · 已搜 {{ currentPage }} 页</span>
+          <span v-if="loadingMore" class="rsb-loading">正在搜索第 {{ currentPage + 1 }} 页...</span>
+          <span v-else-if="manualStopped && hasMore" class="rsb-muted">已暂停连续搜索</span>
+          <span v-else-if="!hasMore" class="rsb-muted">已加载全部结果</span>
+        </div>
+
         <article
           v-for="item in displayedResults"
           :key="`${item.origin}_${item.bookUrl}`"
@@ -149,27 +159,49 @@
             <div class="is-intro">{{ item.intro || '暂无简介' }}</div>
           </div>
         </article>
+
+        <!-- 底部连续搜索控制条（对齐 Android SearchActivity 滚动加载 + 手动继续/停止） -->
+        <div class="res-footer">
+          <template v-if="loadingMore">
+            <span class="rf-text">正在搜索第 {{ currentPage + 1 }} 页...</span>
+            <button class="lc-btn sm" @click="stopSearch">停止搜索</button>
+          </template>
+          <template v-else-if="hasMore">
+            <button class="lc-btn primary sm" @click="loadMore(true)">
+              继续搜索第 {{ currentPage + 1 }} 页
+            </button>
+            <span class="rf-hint">下滑到底部也会自动继续加载</span>
+          </template>
+          <span v-else class="rf-text">已加载全部搜索结果（共 {{ displayedResults.length }} 条）</span>
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
 import { ArrowLeft, BookOpen, Check, MoreVertical, Search, X } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
 import type { SearchResultBook } from '../../shared/types';
 import BookCover from '@/components/BookCover.vue';
 
 const store = useAppStore();
+const resultsScrollRef = ref<HTMLElement | null>(null);
 const keyword = ref(store.searchInitialQuery || '');
 const searching = ref(false);
+const loadingMore = ref(false);
 const searched = ref(false);
+const currentPage = ref(1);
+const hasMore = ref(false);
+const manualStopped = ref(false);
 const inputFocused = ref(false);
 const menuOpen = ref(false);
 const precisionSearch = ref(false);
 const selectedGroup = ref('');
 const results = ref<SearchResultBook[]>([]);
+let activeSearchId = 0;
+let activeSearchKey = '';
 
 const enabledSources = computed(() =>
   store.bookSources.filter((s) => s.enabled && s.searchUrl),
@@ -211,14 +243,27 @@ const shelfMatches = computed(() => {
 
 const showInputHelp = computed(() => !searching.value && !searched.value);
 
+function extractMatchKey(raw: string): string {
+  let k = (raw || '').trim();
+  if (k.length >= 2 && /[a-zA-Z]/.test(k[0]) && (k[1] === ':' || k[1] === '：')) {
+    k = k.slice(2);
+  }
+  const atIdx = k.lastIndexOf('@');
+  if (atIdx > 0) k = k.slice(0, atIdx);
+  return k.trim().toLowerCase();
+}
+
 const displayedResults = computed(() => {
   if (!precisionSearch.value) return results.value;
-  const q = keyword.value.trim().toLowerCase();
+  const q = extractMatchKey(keyword.value);
+  if (!q) return results.value;
   return results.value.filter(
     (b) =>
       b.name.toLowerCase() === q ||
       (b.author || '').toLowerCase() === q ||
-      b.name.toLowerCase().includes(q),
+      b.name.toLowerCase().includes(q) ||
+      (b.author || '').toLowerCase().includes(q) ||
+      (b.kind || '').toLowerCase().includes(q),
   );
 });
 
@@ -236,9 +281,82 @@ function itemLabels(item: SearchResultBook): string[] {
 }
 
 function clearInput() {
+  activeSearchId++;
   keyword.value = '';
   searched.value = false;
+  searching.value = false;
+  loadingMore.value = false;
+  hasMore.value = false;
+  manualStopped.value = false;
+  currentPage.value = 1;
   results.value = [];
+}
+
+function stopSearch() {
+  activeSearchId++;
+  manualStopped.value = true;
+  searching.value = false;
+  loadingMore.value = false;
+}
+
+function mergePageResults(incoming: SearchResultBook[]): number {
+  let addedUnique = 0;
+  const merged = [...results.value];
+  const byKey = new Map<string, number>();
+  const byUrl = new Set<string>();
+  merged.forEach((item, idx) => {
+    const k = `${item.name.trim().toLowerCase()}__${(item.author || '').trim().toLowerCase()}__${item.mediaType}`;
+    byKey.set(k, idx);
+    byUrl.add(`${item.origin}::${item.bookUrl}`);
+    for (const o of item.origins || []) {
+      byUrl.add(`${o.origin}::${o.bookUrl}`);
+    }
+  });
+
+  for (const item of incoming) {
+    const urlSig = `${item.origin}::${item.bookUrl}`;
+    const k = `${item.name.trim().toLowerCase()}__${(item.author || '').trim().toLowerCase()}__${item.mediaType}`;
+    const existingIdx = byKey.get(k);
+    if (existingIdx !== undefined) {
+      const target = { ...merged[existingIdx], origins: [...(merged[existingIdx].origins || [merged[existingIdx]])] };
+      const candOrigins = item.origins?.length ? item.origins : [item];
+      let addedOrigin = false;
+      for (const o of candOrigins) {
+        const oSig = `${o.origin}::${o.bookUrl}`;
+        if (!byUrl.has(oSig)) {
+          byUrl.add(oSig);
+          target.origins.push(o);
+          addedOrigin = true;
+        }
+      }
+      if (!target.coverUrl && item.coverUrl) target.coverUrl = item.coverUrl;
+      if (!target.intro && item.intro) target.intro = item.intro;
+      merged[existingIdx] = target;
+      if (addedOrigin) addedUnique++;
+    } else if (!byUrl.has(urlSig)) {
+      byUrl.add(urlSig);
+      byKey.set(k, merged.length);
+      merged.push({ ...item, origins: item.origins?.length ? [...item.origins] : [item] });
+      addedUnique++;
+    }
+  }
+
+  results.value = merged;
+  return addedUnique;
+}
+
+function maybeAutoFillViewport(sessionId: number) {
+  void nextTick(() => {
+    if (sessionId !== activeSearchId || manualStopped.value || !hasMore.value || loadingMore.value || searching.value) {
+      return;
+    }
+    const el = resultsScrollRef.value;
+    if (!el) return;
+    // 如果首屏结果不足以铺满视口（无法滚动），像 Android 端一样自动续搜下一页
+    if (el.scrollHeight <= el.clientHeight + 80 && currentPage.value < 2) {
+      void loadMore(false);
+    }
+  });
 }
 
 async function doSearch() {
@@ -248,19 +366,78 @@ async function doSearch() {
     store.toast('当前范围暂无已启用的搜索书源', 'error');
     return;
   }
+  const sessionId = ++activeSearchId;
+  activeSearchKey = q;
   inputFocused.value = false;
+  manualStopped.value = false;
   searching.value = true;
+  loadingMore.value = false;
   searched.value = true;
+  currentPage.value = 1;
+  hasMore.value = false;
+  results.value = [];
+
   try {
     const sourceUrls = selectedGroup.value
       ? activeTargetSources.value.map((s) => s.bookSourceUrl)
       : undefined;
-    results.value = await window.legado.searchBooks(q, { sourceUrls });
+    const page1 = await window.legado.searchBooks(q, { sourceUrls, page: 1 });
+    if (sessionId !== activeSearchId) return;
+    results.value = page1;
+    hasMore.value = page1.length > 0;
     store.searchHistory = await window.legado.getSearchHistory();
+    if (resultsScrollRef.value) resultsScrollRef.value.scrollTop = 0;
   } catch (e) {
+    if (sessionId !== activeSearchId) return;
     store.toast(`搜索失败: ${(e as Error).message}`, 'error');
   } finally {
-    searching.value = false;
+    if (sessionId === activeSearchId) {
+      searching.value = false;
+      maybeAutoFillViewport(sessionId);
+    }
+  }
+}
+
+async function loadMore(manual = false) {
+  if (!activeSearchKey || searching.value || loadingMore.value || !hasMore.value) return;
+  if (!manual && manualStopped.value) return;
+  if (manual) manualStopped.value = false;
+
+  const sessionId = activeSearchId;
+  const nextPage = currentPage.value + 1;
+  loadingMore.value = true;
+  try {
+    const sourceUrls = selectedGroup.value
+      ? activeTargetSources.value.map((s) => s.bookSourceUrl)
+      : undefined;
+    const incoming = await window.legado.searchBooks(activeSearchKey, { sourceUrls, page: nextPage });
+    if (sessionId !== activeSearchId) return;
+    currentPage.value = nextPage;
+    if (incoming.length === 0) {
+      hasMore.value = false;
+    } else {
+      const added = mergePageResults(incoming);
+      // 某些书源忽略 page 参数每页返回完全相同数据，连续零新增时自动停止，避免无限死循环
+      if (added === 0) {
+        hasMore.value = false;
+      }
+    }
+  } catch (e) {
+    if (sessionId !== activeSearchId) return;
+    store.toast(`加载第 ${nextPage} 页失败: ${(e as Error).message}`, 'error');
+  } finally {
+    if (sessionId === activeSearchId) {
+      loadingMore.value = false;
+    }
+  }
+}
+
+function onResultsScroll(ev: Event) {
+  const el = ev.target as HTMLElement | null;
+  if (!el || manualStopped.value || searching.value || loadingMore.value || !hasMore.value) return;
+  const remaining = el.scrollHeight - (el.scrollTop + el.clientHeight);
+  if (remaining <= 280) {
+    void loadMore(false);
   }
 }
 
@@ -520,5 +697,42 @@ onMounted(() => {
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.res-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 4px;
+  font-size: 12px;
+  color: var(--lc-text-secondary);
+}
+
+.rsb-loading {
+  color: var(--lc-accent);
+  font-weight: 600;
+}
+
+.rsb-muted {
+  color: var(--lc-text-muted);
+}
+
+.res-footer {
+  margin-top: 4px;
+  padding: 12px 0 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.rf-text {
+  font-size: 12.5px;
+  color: var(--lc-text-muted);
+}
+
+.rf-hint {
+  font-size: 11.5px;
+  color: var(--lc-text-muted);
 }
 </style>

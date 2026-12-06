@@ -183,7 +183,7 @@
 
         <button class="bi-bot-btn primary" @click="startReadingAt(book.durChapterIndex || 0)">
           <BookOpen :size="17" />
-          <span>{{ inShelf && (book.durChapterIndex || 0) > 0 ? '继续阅读' : '阅读' }}</span>
+          <span>{{ primaryActionLabel }}</span>
         </button>
       </div>
     </footer>
@@ -388,6 +388,13 @@ const loginDialogOpen = ref(false);
 
 const isLocal = computed(() => book.value.origin === 'loc_book');
 const inShelf = computed(() => store.books.some((b) => b.bookUrl === book.value.bookUrl));
+const primaryActionLabel = computed(() => {
+  const resumed = inShelf.value && (book.value.durChapterIndex || 0) > 0;
+  if (book.value.mediaType === 1) return resumed ? '继续听书' : '开始听书';
+  if (book.value.mediaType === 2) return resumed ? '继续看漫' : '开始看漫';
+  if (book.value.mediaType === 3) return resumed ? '继续播放' : '开始播放';
+  return resumed ? '继续阅读' : '阅读';
+});
 const currentSource = computed(() =>
   store.bookSources.find((s) => s.bookSourceUrl === book.value.origin) || null,
 );
@@ -425,15 +432,25 @@ const displayedChapters = computed(() =>
   tocReversed.value ? [...chapters.value].reverse() : chapters.value,
 );
 
+let userKeptOrOpened = false;
+let activeRefreshPromise: Promise<void> | null = null;
+
 async function ensureBookSaved(): Promise<Book> {
-  if (!inShelf.value) {
-    await window.legado.saveBook({ ...book.value });
-    await store.reloadBooks();
+  userKeptOrOpened = true;
+  if (activeRefreshPromise) {
+    try {
+      await activeRefreshPromise;
+    } catch {
+      // ignore refresh failure, proceed with current book
+    }
   }
+  await window.legado.saveBook({ ...book.value });
+  await store.reloadBooks();
   return book.value;
 }
 
 async function addToShelfOnly() {
+  userKeptOrOpened = true;
   await window.legado.saveBook({ ...book.value });
   await store.reloadBooks();
   store.toast(`《${book.value.name}》已放入书架`, 'success');
@@ -511,40 +528,46 @@ async function doRefreshInfo() {
     chapters.value = await window.legado.getChapters(book.value.bookUrl);
     return;
   }
+  if (activeRefreshPromise) return activeRefreshPromise;
   loadingInfo.value = true;
   loadingToc.value = true;
-  try {
-    // Save temporarily if needed for IPC fetchBookInfo/refreshChapters, or fetch if in shelf
-    const wasInShelf = inShelf.value;
-    if (!wasInShelf) {
-      await window.legado.saveBook({ ...book.value });
+  const run = (async () => {
+    try {
+      // Save temporarily if needed for IPC fetchBookInfo/refreshChapters, or fetch if in shelf
+      const wasInShelf = inShelf.value;
+      if (!wasInShelf) {
+        await window.legado.saveBook({ ...book.value });
+      }
+      const updated = await window.legado.fetchBookInfo(book.value.bookUrl);
+      book.value = { ...book.value, ...updated };
+      chapters.value = await window.legado.refreshChapters(book.value.bookUrl);
+      // Re-read book from store so backend-updated book.type / mediaType (e.g. 短剧=video, 听书=audio, 漫画=image) is preserved!
+      const allAfter = await window.legado.getBooks();
+      const fresh = allAfter.find((b) => b.bookUrl === book.value.bookUrl);
+      if (fresh) {
+        book.value = { ...book.value, ...fresh };
+      }
+      if (chapters.value.length) {
+        book.value.totalChapterNum = chapters.value.length;
+        book.value.latestChapterTitle =
+          chapters.value[chapters.value.length - 1]?.title || book.value.latestChapterTitle;
+      }
+      if (!wasInShelf && !userKeptOrOpened) {
+        await window.legado.deleteBook(book.value.bookUrl);
+      } else {
+        await window.legado.saveBook({ ...book.value });
+        await store.reloadBooks();
+      }
+    } catch (e) {
+      store.toast(`刷新详情失败: ${(e as Error).message}`, 'error');
+    } finally {
+      loadingInfo.value = false;
+      loadingToc.value = false;
+      activeRefreshPromise = null;
     }
-    const updated = await window.legado.fetchBookInfo(book.value.bookUrl);
-    book.value = { ...book.value, ...updated };
-    chapters.value = await window.legado.refreshChapters(book.value.bookUrl);
-    // Re-read book from store so backend-updated book.type / mediaType (e.g. 短剧=video, 听书=audio, 漫画=image) is preserved!
-    const allAfter = await window.legado.getBooks();
-    const fresh = allAfter.find((b) => b.bookUrl === book.value.bookUrl);
-    if (fresh) {
-      book.value = { ...book.value, ...fresh };
-    }
-    if (chapters.value.length) {
-      book.value.totalChapterNum = chapters.value.length;
-      book.value.latestChapterTitle =
-        chapters.value[chapters.value.length - 1]?.title || book.value.latestChapterTitle;
-    }
-    if (!wasInShelf) {
-      await window.legado.deleteBook(book.value.bookUrl);
-    } else {
-      await window.legado.saveBook({ ...book.value });
-      await store.reloadBooks();
-    }
-  } catch (e) {
-    store.toast(`刷新详情失败: ${(e as Error).message}`, 'error');
-  } finally {
-    loadingInfo.value = false;
-    loadingToc.value = false;
-  }
+  })();
+  activeRefreshPromise = run;
+  return run;
 }
 
 async function refreshToc() {

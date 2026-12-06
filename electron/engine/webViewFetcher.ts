@@ -14,7 +14,29 @@ export function getSourceSession() {
 
 const mediaHeadersMap = new Map<string, Record<string, string>>();
 const mediaOriginHeadersMap = new Map<string, Record<string, string>>();
+const audioMediaMimeMap = new Map<string, string>();
 const hookedSessions = new WeakSet<Session>();
+
+function inferAudioMimeFromUrl(url: string, fallback = 'audio/mpeg'): string {
+  const lower = url.toLowerCase();
+  if (/mime_type=audio_mpeg|\.mp3(\?|$|#)/.test(lower)) return 'audio/mpeg';
+  if (/mime_type=audio_ogg|\.(ogg|opus)(\?|$|#)/.test(lower)) return 'audio/ogg';
+  if (/mime_type=audio_wav|\.wav(\?|$|#)/.test(lower)) return 'audio/wav';
+  if (/mime_type=audio_flac|\.flac(\?|$|#)/.test(lower)) return 'audio/flac';
+  if (/mime_type=audio_aac|\.aac(\?|$|#)/.test(lower)) return 'audio/aac';
+  if (/mime_type=audio_mp4|\.m4a(\?|$|#)/.test(lower)) return 'audio/mp4';
+  return fallback;
+}
+
+/** 注册有声书音频直链，用于修正部分 CDN 错报 Content-Type: video/mp4 导致 Electron <audio> 报 Format error 的问题 */
+export function registerAudioMediaUrl(url: string, mimeHint?: string) {
+  if (!url) return;
+  if (audioMediaMimeMap.size > 1500) {
+    const firstKey = audioMediaMimeMap.keys().next().value;
+    if (firstKey) audioMediaMimeMap.delete(firstKey);
+  }
+  audioMediaMimeMap.set(url, mimeHint || inferAudioMimeFromUrl(url, 'audio/mpeg'));
+}
 
 export function registerMediaHeaders(url: string, headers?: Record<string, string>) {
   if (!url || !headers || Object.keys(headers).length === 0) return;
@@ -58,6 +80,41 @@ export function installMediaHeaderInterceptor(ses: Session) {
       return;
     }
     callback({ requestHeaders: details.requestHeaders });
+  });
+
+  // 修正有声书 CDN 错报 video/mp4 或 octet-stream 的响应头（例如番茄 fqnovelvod 实际载荷为 ID3 MP3 却返回 Content-Type: video/mp4）
+  ses.webRequest.onHeadersReceived((details, callback) => {
+    const registeredMime = audioMediaMimeMap.get(details.url);
+    const urlIsAudio =
+      Boolean(registeredMime) ||
+      /(mime_type=audio[_/]|mime_type=audio&|\.(mp3|m4a|aac|ogg|wav|flac|opus)(\?|$|#))/i.test(
+        details.url,
+      );
+    if (!urlIsAudio || !details.responseHeaders) {
+      callback({ responseHeaders: details.responseHeaders });
+      return;
+    }
+
+    const headers = { ...details.responseHeaders };
+    const ctKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-type');
+    const curCt = (ctKey ? headers[ctKey]?.[0] || '' : '').toLowerCase();
+    const shouldRewrite =
+      !curCt ||
+      curCt.startsWith('video/') ||
+      curCt.includes('octet-stream') ||
+      curCt.startsWith('text/plain');
+
+    if (shouldRewrite) {
+      const targetMime = registeredMime || inferAudioMimeFromUrl(details.url, 'audio/mpeg');
+      if (ctKey && ctKey !== 'Content-Type') {
+        delete headers[ctKey];
+      }
+      headers['Content-Type'] = [targetMime];
+      callback({ responseHeaders: headers });
+      return;
+    }
+
+    callback({ responseHeaders: details.responseHeaders });
   });
 }
 
