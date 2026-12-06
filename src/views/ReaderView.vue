@@ -4,13 +4,14 @@
     :class="{ 'is-dark-paper': isDarkReader, 'bubble-invert': store.settings.reviewBubbleInvert }"
     :style="rootStyle"
   >
-    <!-- 短剧 / 视频模式（1:1 复刻 Android VideoPlayerActivity + VideoPlay.kt） -->
+    <!-- 短剧 / 视频模式（1:1 复刻 Android VideoPlayerActivity + VideoPlay.kt，严格仅预缓下一集） -->
     <VideoPlayerView
       v-if="isVideoMode"
       :book="book"
       :chapters="chapters"
       :chapter-index="chapterIndex"
       :video-url="chapterVideoUrl || ''"
+      :next-video-url="preloadedNextVideoUrl"
       :loading="loadingChapter"
       :load-error="loadError"
       :initial-pos-sec="book?.durChapterIndex === chapterIndex ? book?.durChapterPos : 0"
@@ -21,6 +22,7 @@
       @prev-chapter="goPrevChapter"
       @next-chapter="goNextChapter"
       @progress="saveVideoProgress"
+      @ready-to-preload="onMediaReadyToPreload"
     />
 
     <template v-else>
@@ -424,6 +426,7 @@
       :remaining-timer-sec="tts.remainingTimerSec.value"
       :active-engine-label="activeTtsEngineLabel"
       :source-audio-url="chapterAudioUrl"
+      :next-audio-url="preloadedNextAudioUrl"
       :is-source-audio-book="isSourceAudioBookMode"
       :loading="loadingChapter"
       :load-error="loadError"
@@ -446,6 +449,7 @@
       @source-audio-ended="onSourceAudioEnded"
       @source-audio-error="onSourceAudioError"
       @audio-progress="saveVideoProgress"
+      @ready-to-preload="onMediaReadyToPreload"
     />
 
     <!-- 5. 阅读界面设置（ReadStyleDialog 三 Tab 1:1） -->
@@ -778,11 +782,35 @@ const cachedChapterIndices = ref<number[]>([]);
 const chapterIndex = ref(0);
 const paragraphs = ref<ParsedChapterParagraphDto[]>([]);
 const nextChapterPreload = ref<{
+  bookUrl: string;
   index: number;
   title: string;
   paragraphs: ParsedChapterParagraphDto[];
+  cleanText: string;
   audioUrl?: string;
+  videoUrl?: string;
 } | null>(null);
+const preloadedNextVideoUrl = computed(() =>
+  nextChapterPreload.value &&
+  book.value &&
+  nextChapterPreload.value.bookUrl === book.value.bookUrl &&
+  nextChapterPreload.value.index === chapterIndex.value + 1
+    ? nextChapterPreload.value.videoUrl
+    : undefined,
+);
+const preloadedNextAudioUrl = computed(() =>
+  nextChapterPreload.value &&
+  book.value &&
+  nextChapterPreload.value.bookUrl === book.value.bookUrl &&
+  nextChapterPreload.value.index === chapterIndex.value + 1
+    ? nextChapterPreload.value.audioUrl
+    : undefined,
+);
+let preloadToken = 0;
+let inFlightPreloadKey = '';
+let inFlightPreloadPromise: Promise<void> | null = null;
+let preloadDeferTimer: ReturnType<typeof setTimeout> | null = null;
+let prewarmImageHandles: HTMLImageElement[] = [];
 const chapterAudioUrl = ref<string | undefined>(undefined);
 const chapterVideoUrl = ref<string | undefined>(undefined);
 const sourceAudioRef = ref<HTMLAudioElement | null>(null);
@@ -1448,25 +1476,198 @@ watch(currentPage, () => {
   if (!loadingChapter.value) scheduleSaveChapterPos(false);
 });
 
+function abortPrewarmImages() {
+  for (const img of prewarmImageHandles) {
+    if (!img.complete) {
+      img.src = '';
+    }
+  }
+  prewarmImageHandles = [];
+}
+
+function cancelNextChapterPreload() {
+  if (preloadDeferTimer) {
+    clearTimeout(preloadDeferTimer);
+    preloadDeferTimer = null;
+  }
+  preloadToken++;
+  inFlightPreloadKey = '';
+  inFlightPreloadPromise = null;
+  nextChapterPreload.value = null;
+  abortPrewarmImages();
+}
+
+function prewarmNextChapterImages(paras: ParsedChapterParagraphDto[], mangaMode: boolean) {
+  abortPrewarmImages();
+  const limit = mangaMode ? 4 : 3;
+  const urls: string[] = [];
+  for (const p of paras) {
+    const imgs = paragraphImages(p);
+    for (const img of imgs) {
+      if (img.kind === 'normal' && img.src && /^https?:\/\//i.test(img.src)) {
+        urls.push(img.src);
+        if (urls.length >= limit) break;
+      }
+    }
+    if (urls.length >= limit) break;
+  }
+  for (const src of urls) {
+    const el = new Image();
+    el.referrerPolicy = 'no-referrer';
+    el.decoding = 'async';
+    el.src = src;
+    prewarmImageHandles.push(el);
+  }
+}
+
+/** 严格只预加载当前章/集的紧邻下一章/集（N + 1），绝不级联预缓到 N + 2..N + 10 */
 async function preloadNextChapter(nextIdx: number) {
-  if (!book.value || nextIdx >= chapters.value.length) {
-    nextChapterPreload.value = null;
+  if (!book.value || nextIdx !== chapterIndex.value + 1 || nextIdx >= chapters.value.length) {
     return;
   }
-  if (nextChapterPreload.value?.index === nextIdx) return;
-  try {
-    const res = await window.legado.getChapterContent(book.value.bookUrl, nextIdx, false);
-    if (chapterIndex.value + 1 === nextIdx) {
+  const targetBookUrl = book.value.bookUrl;
+  const key = `${targetBookUrl}#${nextIdx}`;
+  if (
+    nextChapterPreload.value?.bookUrl === targetBookUrl &&
+    nextChapterPreload.value.index === nextIdx
+  ) {
+    return;
+  }
+  if (inFlightPreloadKey === key && inFlightPreloadPromise) return inFlightPreloadPromise;
+
+  const myToken = ++preloadToken;
+  inFlightPreloadKey = key;
+  const run = (async () => {
+    try {
+      const res = await window.legado.getChapterContent(targetBookUrl, nextIdx, false);
+      if (
+        myToken !== preloadToken ||
+        !book.value ||
+        book.value.bookUrl !== targetBookUrl ||
+        chapterIndex.value + 1 !== nextIdx
+      ) {
+        return;
+      }
       nextChapterPreload.value = {
+        bookUrl: targetBookUrl,
         index: nextIdx,
         title: chapters.value[nextIdx]?.title || '',
         paragraphs: res.paragraphs,
+        cleanText: res.cleanText || '',
         audioUrl: res.audioUrl,
+        videoUrl: res.videoUrl,
       };
+      if (!cachedChapterIndices.value.includes(nextIdx)) {
+        cachedChapterIndices.value = [...cachedChapterIndices.value, nextIdx];
+      }
+      // 漫画预热下话前 4 张图，小说预热下章前 3 张插图；短剧/有声书由双槽位播放器静默预缓冲下一集音视频流
+      if (!res.videoUrl && !res.audioUrl && res.paragraphs.length > 0) {
+        prewarmNextChapterImages(res.paragraphs, book.value.mediaType === 2);
+      }
+    } catch {
+      // 预加载失败静默忽略，切换到该章时仍会正常拉取
+    } finally {
+      if (inFlightPreloadKey === key) {
+        inFlightPreloadKey = '';
+        inFlightPreloadPromise = null;
+      }
     }
-  } catch {
-    // preload best-effort
+  })();
+  inFlightPreloadPromise = run;
+  return run;
+}
+
+function scheduleNextChapterPreload(delayMs = 0) {
+  if (preloadDeferTimer) {
+    clearTimeout(preloadDeferTimer);
+    preloadDeferTimer = null;
   }
+  const nextIdx = chapterIndex.value + 1;
+  if (!book.value || nextIdx >= chapters.value.length) return;
+  if (delayMs <= 0) {
+    void preloadNextChapter(nextIdx);
+    return;
+  }
+  const scheduledForIdx = chapterIndex.value;
+  const scheduledForBook = book.value.bookUrl;
+  preloadDeferTimer = setTimeout(() => {
+    preloadDeferTimer = null;
+    if (book.value?.bookUrl === scheduledForBook && chapterIndex.value === scheduledForIdx) {
+      void preloadNextChapter(scheduledForIdx + 1);
+    }
+  }, delayMs);
+}
+
+/** 短剧/听书当前集就绪（canplay/playing）后，立即触发下一集（仅 N+1）URL 解析与副槽位预缓冲 */
+function onMediaReadyToPreload() {
+  if (preloadDeferTimer) {
+    clearTimeout(preloadDeferTimer);
+    preloadDeferTimer = null;
+  }
+  scheduleNextChapterPreload(0);
+}
+
+/** 消费已预加载的下一章/集（小说/漫画/听书/短剧统一 0ms 瞬切，并推进窗口至新的 N+1） */
+function promotePreloadedNextChapter(): boolean {
+  const nextIdx = chapterIndex.value + 1;
+  const pre = nextChapterPreload.value;
+  if (!book.value || !pre || pre.bookUrl !== book.value.bookUrl || pre.index !== nextIdx) {
+    return false;
+  }
+  if (preloadDeferTimer) {
+    clearTimeout(preloadDeferTimer);
+    preloadDeferTimer = null;
+  }
+  preloadToken++;
+  inFlightPreloadKey = '';
+  // 保留已发出的图片预热让浏览器复用缓存，仅清空数组引用
+  prewarmImageHandles = [];
+
+  chapterIndex.value = nextIdx;
+  currentPage.value = 0;
+  loadingChapter.value = false;
+  loadError.value = '';
+  paragraphs.value = pre.paragraphs;
+  chapterAudioUrl.value = pre.audioUrl;
+  chapterVideoUrl.value = pre.videoUrl;
+  audioAutoRefreshedUrl = '';
+  nextChapterPreload.value = null;
+
+  if (scrollRef.value) {
+    scrollRef.value.scrollTop = 0;
+  }
+  recalcPagination();
+
+  const curBook = book.value;
+  const ch = chapters.value[nextIdx];
+  // 仅推进 1 步预加载新的 N+1；短剧/听书优先由播放器就绪事件触发，附带 2.2s 兜底
+  if (pre.videoUrl || curBook.mediaType === 3 || pre.audioUrl || curBook.mediaType === 1) {
+    scheduleNextChapterPreload(2200);
+  } else if (curBook.mediaType === 2) {
+    scheduleNextChapterPreload(350);
+  } else {
+    scheduleNextChapterPreload(0);
+  }
+
+  void window.legado.getIllustrations(curBook.bookUrl, nextIdx).then((list) => {
+    if (book.value?.bookUrl === curBook.bookUrl && chapterIndex.value === nextIdx) {
+      illustrations.value = list;
+    }
+  });
+  void window.legado
+    .saveBook({
+      ...curBook,
+      durChapterIndex: nextIdx,
+      durChapterPos: 0,
+      durChapterTitle: ch?.title || '',
+      durChapterTime: Date.now(),
+      totalChapterNum: chapters.value.length,
+    })
+    .then(() => store.reloadBooks());
+  if (pre.cleanText) {
+    void window.legado.addReadTime(curBook.name, curBook.author, 0, pre.cleanText.length, 1);
+  }
+  return true;
 }
 
 async function turnPage(delta: number, instant = false) {
@@ -1482,31 +1683,11 @@ async function turnPage(delta: number, instant = false) {
   if (next >= 0 && next < totalPages.value) {
     currentPage.value = next;
   } else if (next >= totalPages.value && chapterIndex.value < chapters.value.length - 1) {
-    const nextIdx = chapterIndex.value + 1;
     // 对齐 Android ReadBook：无论自动翻页还是手动翻页，已预载下一章直接无缝瞬切
-    if (nextChapterPreload.value?.index === nextIdx && book.value) {
-      const pre = nextChapterPreload.value;
-      chapterIndex.value = nextIdx;
-      currentPage.value = 0;
-      paragraphs.value = pre.paragraphs;
-      chapterAudioUrl.value = pre.audioUrl;
-      nextChapterPreload.value = null;
-      recalcPagination();
-      void preloadNextChapter(nextIdx + 1);
-      const ch = chapters.value[nextIdx];
-      void window.legado
-        .saveBook({
-          ...book.value,
-          durChapterIndex: nextIdx,
-          durChapterPos: 0,
-          durChapterTitle: ch?.title || '',
-          durChapterTime: Date.now(),
-          totalChapterNum: chapters.value.length,
-        })
-        .then(() => store.reloadBooks());
+    if (promotePreloadedNextChapter()) {
       return;
     }
-    await loadChapter(nextIdx);
+    await loadChapter(chapterIndex.value + 1);
     currentPage.value = 0;
   } else if (next < 0 && chapterIndex.value > 0) {
     await loadChapter(chapterIndex.value - 1, false, { landAtEnd: true });
@@ -1594,6 +1775,17 @@ async function loadChapter(
   navOpts?: { restorePos?: number; landAtEnd?: boolean },
 ) {
   if (!book.value || idx < 0 || idx >= chapters.value.length) return;
+  if (!force && !navOpts?.restorePos && !navOpts?.landAtEnd && idx === chapterIndex.value + 1) {
+    if (promotePreloadedNextChapter()) return;
+    // 若下一章预加载已在进行中，复用同一请求避免并发重复拉取
+    const inflightKey = `${book.value.bookUrl}#${idx}`;
+    if (inFlightPreloadKey === inflightKey && inFlightPreloadPromise) {
+      loadingChapter.value = true;
+      await inFlightPreloadPromise;
+      if (promotePreloadedNextChapter()) return;
+    }
+  }
+  cancelNextChapterPreload();
   chapterIndex.value = idx;
   currentPage.value = 0;
   loadingChapter.value = true;
@@ -1625,8 +1817,17 @@ async function loadChapter(
       anchorParagraph: restorePara,
       landAtEnd: navOpts?.landAtEnd,
     });
-    if (!res.videoUrl && book.value.mediaType !== 3) {
-      void preloadNextChapter(idx + 1);
+    // 全媒体严格仅预加载下一章/集（N + 1）：
+    // - 短剧/听书优先等当前集 canplay 触发 @ready-to-preload（带 3.5s 兜底），不抢当前集起播带宽
+    // - 漫画延迟 350ms 预热下话前 4 张图，优先让本话首屏图片先出图
+    // - 小说立即预加载下一章正文与前 3 张插图
+    const curMediaType = (res.updatedBook || book.value).mediaType;
+    if (res.videoUrl || curMediaType === 3 || res.audioUrl || curMediaType === 1) {
+      scheduleNextChapterPreload(2200);
+    } else if (curMediaType === 2) {
+      scheduleNextChapterPreload(350);
+    } else {
+      scheduleNextChapterPreload(0);
     }
     cachedChapterIndices.value = await window.legado.getCachedChapterIndices(book.value.bookUrl);
 
@@ -1711,7 +1912,9 @@ async function goPrevChapter() {
 }
 
 async function goNextChapter() {
-  if (chapterIndex.value < chapters.value.length - 1) await loadChapter(chapterIndex.value + 1);
+  if (chapterIndex.value >= chapters.value.length - 1) return;
+  if (promotePreloadedNextChapter()) return;
+  await loadChapter(chapterIndex.value + 1);
 }
 
 // ==================== Menu & Sheet Handlers ====================
@@ -2635,7 +2838,7 @@ watch(
     currentPage.value = 0;
     totalPages.value = 1;
     loadError.value = '';
-    nextChapterPreload.value = null;
+    cancelNextChapterPreload();
     void initReader();
   },
 );
@@ -2713,6 +2916,7 @@ onBeforeUnmount(() => {
   }
   autoRead.stop();
   tts.stop();
+  cancelNextChapterPreload();
 });
 </script>
 

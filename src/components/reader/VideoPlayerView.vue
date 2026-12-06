@@ -50,24 +50,47 @@
       </div>
     </header>
 
-    <!-- 视频主画面（自动兼容 9:16 竖屏短剧 & 16:9 横屏影视动漫） -->
+    <!-- 视频主画面（双槽位无缝预缓切换：主槽位播放当前集，副槽位静默预缓冲下一集，连播零卡顿且绝不预缓第 N+2 集） -->
     <div class="vp-stage" @click="onStageClick" @dblclick.stop="toggleFullscreen">
       <video
-        ref="videoRef"
+        ref="videoSlot0Ref"
         class="vp-video"
-        :class="fitMode === 'cover' ? 'fit-cover' : 'fit-contain'"
+        :class="[
+          fitMode === 'cover' ? 'fit-cover' : 'fit-contain',
+          activeSlot === 0 ? 'slot-active' : 'slot-standby',
+        ]"
         playsinline
-        autoplay
-        @loadedmetadata="onLoadedMetadata"
-        @timeupdate="onTimeUpdate"
-        @progress="onProgress"
-        @play="onPlay"
-        @pause="onPause"
-        @waiting="buffering = true"
-        @playing="buffering = false"
-        @canplay="buffering = false"
-        @ended="onEnded"
-        @error="onVideoError"
+        preload="auto"
+        @loadedmetadata="onSlotLoadedMetadata(0)"
+        @timeupdate="onSlotTimeUpdate(0)"
+        @progress="onSlotProgress(0)"
+        @play="onSlotPlay(0)"
+        @pause="onSlotPause(0)"
+        @waiting="onSlotWaiting(0)"
+        @playing="onSlotPlaying(0)"
+        @canplay="onSlotCanPlay(0)"
+        @ended="onSlotEnded(0)"
+        @error="onSlotError(0)"
+      />
+      <video
+        ref="videoSlot1Ref"
+        class="vp-video"
+        :class="[
+          fitMode === 'cover' ? 'fit-cover' : 'fit-contain',
+          activeSlot === 1 ? 'slot-active' : 'slot-standby',
+        ]"
+        playsinline
+        preload="auto"
+        @loadedmetadata="onSlotLoadedMetadata(1)"
+        @timeupdate="onSlotTimeUpdate(1)"
+        @progress="onSlotProgress(1)"
+        @play="onSlotPlay(1)"
+        @pause="onSlotPause(1)"
+        @waiting="onSlotWaiting(1)"
+        @playing="onSlotPlaying(1)"
+        @canplay="onSlotCanPlay(1)"
+        @ended="onSlotEnded(1)"
+        @error="onSlotError(1)"
       />
 
       <!-- 加载 / 缓冲指示 -->
@@ -241,6 +264,7 @@ const props = defineProps<{
   chapters: BookChapter[];
   chapterIndex: number;
   videoUrl: string;
+  nextVideoUrl?: string;
   loading: boolean;
   loadError?: string;
   initialPosSec?: number;
@@ -254,10 +278,19 @@ const emit = defineEmits<{
   (e: 'prev-chapter'): void;
   (e: 'next-chapter'): void;
   (e: 'progress', seconds: number): void;
+  (e: 'ready-to-preload'): void;
 }>();
 
 const playerRootRef = ref<HTMLElement | null>(null);
-const videoRef = ref<HTMLVideoElement | null>(null);
+const videoSlot0Ref = ref<HTMLVideoElement | null>(null);
+const videoSlot1Ref = ref<HTMLVideoElement | null>(null);
+const activeSlot = ref<0 | 1>(0);
+const standbySlot = computed<0 | 1>(() => (activeSlot.value === 0 ? 1 : 0));
+const videoRef = computed<HTMLVideoElement | null>(() =>
+  activeSlot.value === 0 ? videoSlot0Ref.value : videoSlot1Ref.value,
+);
+const activeReadyForPreload = ref(false);
+const standbyReady = ref(false);
 
 const VIDEO_VOL_KEY = 'legadoc_video_volume';
 const VIDEO_MUTED_KEY = 'legadoc_video_muted';
@@ -307,11 +340,17 @@ const reverseEpisodes = ref(false);
 const localError = ref('');
 const hudNotice = ref('');
 
-let hls: Hls | null = null;
+const hlsSlots: [Hls | null, Hls | null] = [null, null];
+const slotUrls: [string, string] = ['', ''];
+let preloadRequestedForUrl = '';
 let hideTimer: ReturnType<typeof setTimeout> | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSavedSec = 0;
 let autoRefreshedForUrl = '';
+
+function getSlotEl(slot: 0 | 1): HTMLVideoElement | null {
+  return slot === 0 ? videoSlot0Ref.value : videoSlot1Ref.value;
+}
 
 const currentChapter = computed(() => props.chapters[props.chapterIndex] || null);
 const errorMsg = computed(() => props.loadError || localError.value);
@@ -344,66 +383,165 @@ function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function destroyHls() {
-  if (hls) {
-    hls.destroy();
-    hls = null;
+function destroySlot(slot: 0 | 1) {
+  if (hlsSlots[slot]) {
+    hlsSlots[slot]!.destroy();
+    hlsSlots[slot] = null;
+  }
+  slotUrls[slot] = '';
+  const el = getSlotEl(slot);
+  if (el) {
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+  }
+  if (slot === standbySlot.value) {
+    standbyReady.value = false;
   }
 }
 
-function attachSource(url: string) {
-  destroyHls();
-  localError.value = '';
-  currentTime.value = 0;
-  duration.value = 0;
-  bufferedPercent.value = 0;
+function markActiveReadyForPreload(url: string) {
+  if (!url || url !== props.videoUrl) return;
+  activeReadyForPreload.value = true;
+  if (preloadRequestedForUrl !== url) {
+    preloadRequestedForUrl = url;
+    emit('ready-to-preload');
+  }
+  syncStandbyPreload();
+}
 
-  const el = videoRef.value;
+function loadUrlIntoSlot(slot: 0 | 1, url: string, asStandby: boolean) {
+  destroySlot(slot);
+  const el = getSlotEl(slot);
   if (!el || !url) return;
 
-  buffering.value = true;
-  // 播放前立即应用保存的音量与静音设置，杜绝首帧按 100% 音量爆音
-  el.volume = volume.value;
-  el.muted = muted.value;
+  slotUrls[slot] = url;
   const isM3u8 = /\.m3u8(\?|$|#)/i.test(url);
 
+  if (asStandby) {
+    standbyReady.value = false;
+    el.muted = true;
+    el.volume = 0;
+    el.preload = 'auto';
+  } else {
+    buffering.value = true;
+    // 播放前立即应用保存的音量与静音设置，杜绝首帧按 100% 音量爆音
+    el.volume = volume.value;
+    el.muted = muted.value;
+    el.preload = 'auto';
+  }
+
   if (isM3u8 && Hls.isSupported()) {
-    hls = new Hls({ enableWorker: true });
-    hls.loadSource(url);
-    hls.attachMedia(el);
-    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+    const inst = new Hls(
+      asStandby
+        ? { enableWorker: true, maxBufferLength: 12, maxMaxBufferLength: 18 }
+        : { enableWorker: true },
+    );
+    hlsSlots[slot] = inst;
+    inst.loadSource(url);
+    inst.attachMedia(el);
+    inst.on(Hls.Events.MANIFEST_PARSED, () => {
+      if (asStandby) {
+        standbyReady.value = true;
+        return;
+      }
       el.volume = volume.value;
       el.muted = muted.value;
       el.playbackRate = playbackRate.value;
       el.play().catch(() => undefined);
     });
-    hls.on(Hls.Events.ERROR, (_ev, data) => {
+    inst.on(Hls.Events.ERROR, (_ev, data) => {
       if (data.fatal) {
-        onVideoError();
+        if (asStandby) destroySlot(slot);
+        else onVideoError();
       }
     });
   } else {
     el.src = url;
     el.load();
-    el.volume = volume.value;
-    el.muted = muted.value;
-    el.playbackRate = playbackRate.value;
-    el.play().catch(() => undefined);
+    if (!asStandby) {
+      el.volume = volume.value;
+      el.muted = muted.value;
+      el.playbackRate = playbackRate.value;
+      el.play().catch(() => undefined);
+    }
   }
 }
 
+function syncStandbyPreload() {
+  const sb = standbySlot.value;
+  const nextUrl = (props.nextVideoUrl || '').trim();
+  if (!nextUrl || nextUrl === props.videoUrl) {
+    if (slotUrls[sb]) destroySlot(sb);
+    return;
+  }
+  if (slotUrls[sb] === nextUrl) return;
+  loadUrlIntoSlot(sb, nextUrl, true);
+}
+
+function attachSource(url: string) {
+  localError.value = '';
+  currentTime.value = 0;
+  duration.value = 0;
+  bufferedPercent.value = 0;
+  activeReadyForPreload.value = false;
+
+  if (!url) {
+    destroySlot(0);
+    destroySlot(1);
+    return;
+  }
+
+  // 检查副槽位是否已静默预缓冲好当前这一集 —— 命中则 0ms 原地无缝切槽！
+  const sb = standbySlot.value;
+  const sbEl = getSlotEl(sb);
+  if (slotUrls[sb] === url && sbEl && !sbEl.error) {
+    const oldSlot = activeSlot.value;
+    destroySlot(oldSlot);
+    activeSlot.value = sb;
+    standbyReady.value = false;
+
+    sbEl.volume = volume.value;
+    sbEl.muted = muted.value;
+    sbEl.playbackRate = playbackRate.value;
+    if (props.initialPosSec && props.initialPosSec > 3 && Number.isFinite(sbEl.duration) && props.initialPosSec < sbEl.duration - 5) {
+      sbEl.currentTime = props.initialPosSec;
+    } else if (sbEl.currentTime > 0.5) {
+      sbEl.currentTime = 0;
+    }
+    duration.value = Number.isFinite(sbEl.duration) ? sbEl.duration : 0;
+    currentTime.value = sbEl.currentTime || 0;
+    if (duration.value > 0 && sbEl.buffered.length > 0) {
+      const end = sbEl.buffered.end(sbEl.buffered.length - 1);
+      bufferedPercent.value = Math.min(100, (end / duration.value) * 100);
+    }
+    buffering.value = sbEl.readyState < 3;
+    sbEl.play().catch(() => undefined);
+    if (sbEl.readyState >= 3) {
+      markActiveReadyForPreload(url);
+    }
+    return;
+  }
+
+  // 非连续跳集或首集加载：立刻中止旧副槽位下载，把全部带宽留给当前集
+  destroySlot(sb);
+  loadUrlIntoSlot(activeSlot.value, url, false);
+}
+
+// 单一组合 watcher 确保切换主视频槽位（含 0ms 副槽无缝晋升）始终先于副槽预缓更新，杜绝竞态误清
 watch(
-  () => props.videoUrl,
-  (url) => {
-    if (url) {
-      attachSource(url);
-    } else {
-      destroyHls();
-      if (videoRef.value) {
-        videoRef.value.removeAttribute('src');
-        videoRef.value.load();
+  [() => props.videoUrl, () => props.nextVideoUrl],
+  ([url], prev) => {
+    const prevUrl = prev?.[0];
+    if (url !== prevUrl) {
+      if (url) {
+        attachSource(url);
+      } else {
+        destroySlot(0);
+        destroySlot(1);
       }
     }
+    syncStandbyPreload();
   },
   { immediate: true },
 );
@@ -416,9 +554,15 @@ watch(
   },
 );
 
-function onLoadedMetadata() {
-  const el = videoRef.value;
+function onSlotLoadedMetadata(slot: 0 | 1) {
+  const el = getSlotEl(slot);
   if (!el) return;
+  if (slot !== activeSlot.value) {
+    el.muted = true;
+    el.volume = 0;
+    el.pause();
+    return;
+  }
   duration.value = Number.isFinite(el.duration) ? el.duration : 0;
   el.volume = volume.value;
   el.muted = muted.value;
@@ -428,8 +572,9 @@ function onLoadedMetadata() {
   }
 }
 
-function onTimeUpdate() {
-  const el = videoRef.value;
+function onSlotTimeUpdate(slot: 0 | 1) {
+  if (slot !== activeSlot.value) return;
+  const el = getSlotEl(slot);
   if (!el) return;
   currentTime.value = el.currentTime || 0;
   if (Math.abs(currentTime.value - lastSavedSec) >= 5) {
@@ -438,31 +583,63 @@ function onTimeUpdate() {
   }
 }
 
-function onProgress() {
-  const el = videoRef.value;
+function onSlotProgress(slot: 0 | 1) {
+  if (slot !== activeSlot.value) return;
+  const el = getSlotEl(slot);
   if (!el || !duration.value || el.buffered.length === 0) return;
   const end = el.buffered.end(el.buffered.length - 1);
   bufferedPercent.value = Math.min(100, (end / duration.value) * 100);
 }
 
-function onPlay() {
+function onSlotPlay(slot: 0 | 1) {
+  if (slot !== activeSlot.value) return;
   playing.value = true;
   buffering.value = false;
   scheduleHideControls();
 }
 
-function onPause() {
+function onSlotPause(slot: 0 | 1) {
+  if (slot !== activeSlot.value) return;
   playing.value = false;
   controlsVisible.value = true;
 }
 
-function onEnded() {
+function onSlotWaiting(slot: 0 | 1) {
+  if (slot !== activeSlot.value) return;
+  buffering.value = true;
+}
+
+function onSlotPlaying(slot: 0 | 1) {
+  if (slot !== activeSlot.value) return;
+  buffering.value = false;
+  markActiveReadyForPreload(props.videoUrl);
+}
+
+function onSlotCanPlay(slot: 0 | 1) {
+  if (slot !== activeSlot.value) {
+    standbyReady.value = true;
+    return;
+  }
+  buffering.value = false;
+  markActiveReadyForPreload(props.videoUrl);
+}
+
+function onSlotEnded(slot: 0 | 1) {
+  if (slot !== activeSlot.value) return;
   playing.value = false;
   emit('progress', 0);
   if (autoNext.value && props.chapterIndex < props.chapters.length - 1) {
-    showNotice('即将播放下一集...');
+    showNotice(standbyReady.value ? '无缝连播下一集' : '即将播放下一集...');
     emit('next-chapter');
   }
+}
+
+function onSlotError(slot: 0 | 1) {
+  if (slot !== activeSlot.value) {
+    destroySlot(slot);
+    return;
+  }
+  onVideoError();
 }
 
 function onVideoError() {
@@ -650,7 +827,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (hideTimer) clearTimeout(hideTimer);
   if (noticeTimer) clearTimeout(noticeTimer);
-  destroyHls();
+  destroySlot(0);
+  destroySlot(1);
   window.removeEventListener('keydown', onKeyDown);
   document.removeEventListener('fullscreenchange', onFullscreenChange);
 });
@@ -698,6 +876,15 @@ onBeforeUnmount(() => {
 
 .vp-video.fit-cover {
   object-fit: cover;
+}
+
+.vp-video.slot-standby {
+  position: absolute;
+  inset: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .vp-topbar {

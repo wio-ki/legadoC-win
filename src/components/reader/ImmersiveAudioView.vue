@@ -7,21 +7,35 @@
     />
     <div class="ia-scrim" />
 
-    <!-- 隐藏的书源有声音频标签（原生有声书模式） -->
-    <audio
-      v-if="isSourceAudio"
-      ref="audioRef"
-      preload="auto"
-      @loadedmetadata="onAudioMeta"
-      @timeupdate="onAudioTime"
-      @play="audioPlaying = true"
-      @pause="audioPlaying = false"
-      @waiting="audioBuffering = true"
-      @playing="audioBuffering = false"
-      @canplay="audioBuffering = false"
-      @ended="$emit('source-audio-ended')"
-      @error="onAudioElError"
-    />
+    <!-- 隐藏的双槽位书源有声音频标签（主槽播放当前集，副槽静默预缓冲下一集，连播无缝秒切） -->
+    <template v-if="isSourceAudio">
+      <audio
+        ref="audioSlot0Ref"
+        preload="auto"
+        @loadedmetadata="onAudioSlotMeta(0)"
+        @timeupdate="onAudioSlotTime(0)"
+        @play="onAudioSlotPlay(0)"
+        @pause="onAudioSlotPause(0)"
+        @waiting="onAudioSlotWaiting(0)"
+        @playing="onAudioSlotPlaying(0)"
+        @canplay="onAudioSlotCanPlay(0)"
+        @ended="onAudioSlotEnded(0)"
+        @error="onAudioSlotError(0)"
+      />
+      <audio
+        ref="audioSlot1Ref"
+        preload="auto"
+        @loadedmetadata="onAudioSlotMeta(1)"
+        @timeupdate="onAudioSlotTime(1)"
+        @play="onAudioSlotPlay(1)"
+        @pause="onAudioSlotPause(1)"
+        @waiting="onAudioSlotWaiting(1)"
+        @playing="onAudioSlotPlaying(1)"
+        @canplay="onAudioSlotCanPlay(1)"
+        @ended="onAudioSlotEnded(1)"
+        @error="onAudioSlotError(1)"
+      />
+    </template>
 
     <!-- 顶栏 -->
     <header class="ia-topbar">
@@ -242,6 +256,7 @@ const props = defineProps<{
   remainingTimerSec: number;
   activeEngineLabel?: string;
   sourceAudioUrl?: string;
+  nextAudioUrl?: string;
   isSourceAudioBook?: boolean;
   loading?: boolean;
   loadError?: string;
@@ -267,6 +282,7 @@ const emit = defineEmits<{
   (e: 'source-audio-ended'): void;
   (e: 'source-audio-error'): void;
   (e: 'audio-progress', seconds: number): void;
+  (e: 'ready-to-preload'): void;
 }>();
 
 const AUDIO_VOL_KEY = 'legadoc_audio_volume';
@@ -293,7 +309,20 @@ function readSavedAudioMuted(): boolean {
 
 const store = useAppStore();
 const lyricRef = ref<HTMLElement | null>(null);
-const audioRef = ref<HTMLAudioElement | null>(null);
+const audioSlot0Ref = ref<HTMLAudioElement | null>(null);
+const audioSlot1Ref = ref<HTMLAudioElement | null>(null);
+const activeAudioSlot = ref<0 | 1>(0);
+const standbyAudioSlot = computed<0 | 1>(() => (activeAudioSlot.value === 0 ? 1 : 0));
+const audioRef = computed<HTMLAudioElement | null>(() =>
+  activeAudioSlot.value === 0 ? audioSlot0Ref.value : audioSlot1Ref.value,
+);
+const audioSlotUrls: [string, string] = ['', ''];
+const activeAudioReady = ref(false);
+let audioPreloadRequestedForUrl = '';
+
+function getAudioSlotEl(slot: 0 | 1): HTMLAudioElement | null {
+  return slot === 0 ? audioSlot0Ref.value : audioSlot1Ref.value;
+}
 
 const audioPlaying = ref(false);
 const audioBuffering = ref(false);
@@ -346,21 +375,89 @@ function applyAudioPrefs(el: HTMLAudioElement) {
   el.playbackRate = audioRate.value;
 }
 
+function clearAudioSlot(slot: 0 | 1) {
+  audioSlotUrls[slot] = '';
+  const el = getAudioSlotEl(slot);
+  if (el) {
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+  }
+}
+
+function markAudioReadyForPreload(url?: string) {
+  if (!url || url !== props.sourceAudioUrl) return;
+  activeAudioReady.value = true;
+  if (audioPreloadRequestedForUrl !== url) {
+    audioPreloadRequestedForUrl = url;
+    emit('ready-to-preload');
+  }
+  syncStandbyAudioPreload();
+}
+
+function syncStandbyAudioPreload() {
+  const sb = standbyAudioSlot.value;
+  const nextUrl = (props.nextAudioUrl || '').trim();
+  if (!nextUrl || nextUrl === props.sourceAudioUrl) {
+    if (audioSlotUrls[sb]) clearAudioSlot(sb);
+    return;
+  }
+  if (audioSlotUrls[sb] === nextUrl) return;
+  const el = getAudioSlotEl(sb);
+  if (!el) return;
+  clearAudioSlot(sb);
+  audioSlotUrls[sb] = nextUrl;
+  el.muted = true;
+  el.volume = 0;
+  el.preload = 'auto';
+  el.src = nextUrl;
+  el.load();
+}
+
 function attachAudioUrl(url?: string) {
   audioLocalError.value = '';
   audioCurrentTime.value = 0;
   audioDuration.value = 0;
   lastSavedAudioSec = 0;
-  const el = audioRef.value;
-  if (!el) return;
+  activeAudioReady.value = false;
+
   if (!url) {
-    el.pause();
-    el.removeAttribute('src');
-    el.load();
+    clearAudioSlot(0);
+    clearAudioSlot(1);
     audioPlaying.value = false;
     audioBuffering.value = false;
     return;
   }
+
+  // 命中副槽位预缓冲的下一集：0ms 无缝切槽播放！
+  const sb = standbyAudioSlot.value;
+  const sbEl = getAudioSlotEl(sb);
+  if (audioSlotUrls[sb] === url && sbEl && !sbEl.error) {
+    const oldSlot = activeAudioSlot.value;
+    clearAudioSlot(oldSlot);
+    activeAudioSlot.value = sb;
+
+    applyAudioPrefs(sbEl);
+    audioDuration.value = Number.isFinite(sbEl.duration) ? sbEl.duration : 0;
+    if (props.initialPosSec && props.initialPosSec > 3 && audioDuration.value > 0 && props.initialPosSec < audioDuration.value - 5) {
+      sbEl.currentTime = props.initialPosSec;
+    } else if (sbEl.currentTime > 0.5) {
+      sbEl.currentTime = 0;
+    }
+    audioCurrentTime.value = sbEl.currentTime || 0;
+    audioBuffering.value = sbEl.readyState < 3;
+    sbEl.play().catch(() => undefined);
+    if (sbEl.readyState >= 3) {
+      markAudioReadyForPreload(url);
+    }
+    return;
+  }
+
+  // 常规加载 / 跳集：立刻中止旧副槽位预缓冲，把带宽全留给当前集
+  clearAudioSlot(sb);
+  const el = getAudioSlotEl(activeAudioSlot.value);
+  if (!el) return;
+  audioSlotUrls[activeAudioSlot.value] = url;
   audioBuffering.value = true;
   applyAudioPrefs(el);
   el.src = url;
@@ -368,9 +465,15 @@ function attachAudioUrl(url?: string) {
   el.play().catch(() => undefined);
 }
 
-function onAudioMeta() {
-  const el = audioRef.value;
+function onAudioSlotMeta(slot: 0 | 1) {
+  const el = getAudioSlotEl(slot);
   if (!el) return;
+  if (slot !== activeAudioSlot.value) {
+    el.muted = true;
+    el.volume = 0;
+    el.pause();
+    return;
+  }
   audioLocalError.value = '';
   audioDuration.value = Number.isFinite(el.duration) ? el.duration : 0;
   applyAudioPrefs(el);
@@ -380,8 +483,9 @@ function onAudioMeta() {
   el.play().catch(() => undefined);
 }
 
-function onAudioTime() {
-  const el = audioRef.value;
+function onAudioSlotTime(slot: 0 | 1) {
+  if (slot !== activeAudioSlot.value) return;
+  const el = getAudioSlotEl(slot);
   if (!el) return;
   audioCurrentTime.value = el.currentTime || 0;
   if (Math.abs(audioCurrentTime.value - lastSavedAudioSec) >= 5) {
@@ -390,10 +494,46 @@ function onAudioTime() {
   }
 }
 
-function onAudioElError() {
+function onAudioSlotPlay(slot: 0 | 1) {
+  if (slot !== activeAudioSlot.value) return;
+  audioPlaying.value = true;
+}
+
+function onAudioSlotPause(slot: 0 | 1) {
+  if (slot !== activeAudioSlot.value) return;
+  audioPlaying.value = false;
+}
+
+function onAudioSlotWaiting(slot: 0 | 1) {
+  if (slot !== activeAudioSlot.value) return;
+  audioBuffering.value = true;
+}
+
+function onAudioSlotPlaying(slot: 0 | 1) {
+  if (slot !== activeAudioSlot.value) return;
+  audioBuffering.value = false;
+  markAudioReadyForPreload(props.sourceAudioUrl);
+}
+
+function onAudioSlotCanPlay(slot: 0 | 1) {
+  if (slot !== activeAudioSlot.value) return;
+  audioBuffering.value = false;
+  markAudioReadyForPreload(props.sourceAudioUrl);
+}
+
+function onAudioSlotEnded(slot: 0 | 1) {
+  if (slot !== activeAudioSlot.value) return;
+  emit('source-audio-ended');
+}
+
+function onAudioSlotError(slot: 0 | 1) {
+  if (slot !== activeAudioSlot.value) {
+    clearAudioSlot(slot);
+    return;
+  }
   audioPlaying.value = false;
   audioBuffering.value = false;
-  const code = audioRef.value?.error?.code;
+  const code = getAudioSlotEl(slot)?.error?.code;
   audioLocalError.value = code
     ? `音频加载失败（错误码 ${code}），可尝试刷新音频链接`
     : '音频加载失败，可尝试刷新音频链接';
@@ -499,10 +639,17 @@ function onSlide(ev: Event) {
   if (Number.isFinite(idx)) emit('seek-paragraph', idx);
 }
 
+// 单一组合 watcher 确保主槽切集（含 0ms 副槽无缝晋升）始终先于副槽预缓更新，杜绝竞态误清
 watch(
-  () => props.sourceAudioUrl,
-  (url) => {
-    void nextTick(() => attachAudioUrl(url));
+  [() => props.sourceAudioUrl, () => props.nextAudioUrl],
+  ([url], prev) => {
+    const prevUrl = prev?.[0];
+    void nextTick(() => {
+      if (url !== prevUrl) {
+        attachAudioUrl(url);
+      }
+      syncStandbyAudioPreload();
+    });
   },
   { immediate: true },
 );
@@ -523,6 +670,8 @@ watch(
 
 onBeforeUnmount(() => {
   if (audioTimerHandle) clearInterval(audioTimerHandle);
+  clearAudioSlot(0);
+  clearAudioSlot(1);
 });
 </script>
 
