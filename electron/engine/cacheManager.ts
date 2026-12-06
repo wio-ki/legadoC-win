@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Book } from '../../shared/types';
+import { isSpeakableText } from '../../shared/ttsText';
 import type { LegadoStore } from '../store';
 import type { BookSourceEngine } from './bookSourceEngine';
 import type { ReviewEngine } from './reviewEngine';
@@ -109,7 +110,7 @@ export class CacheManagerService {
         const res = await this.bookEngine.fetchChapterContent(book, chapters[i], false);
         for (const p of res.paragraphs) {
           const text = p.text.trim();
-          if (!text) continue;
+          if (!isSpeakableText(text)) continue;
           const hit = this.getCachedTtsAudio(bookUrl, voiceKey, settings.ttsRate, text);
           if (hit) {
             segmentsCached++;

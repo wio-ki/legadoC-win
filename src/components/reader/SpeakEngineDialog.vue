@@ -296,6 +296,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import GlassDialog from '@/components/GlassDialog.vue';
 import { useAppStore } from '@/stores/appStore';
 import { DEFAULT_TTS_PREVIEW_TEXT } from '../../../shared/defaults';
+import { cleanIpcErrorMessage } from '../../../shared/ttsText';
 import type {
   TtsEngineKind,
   TtsScriptEngine,
@@ -475,7 +476,7 @@ async function refreshConfigVoices(force: boolean) {
     store.ttsScriptEngines = await window.legado.getTtsScriptEngines();
     if (force) store.toast(`已获取 ${list.length} 个发音人`, 'success');
   } catch (e) {
-    if (force) store.toast(`获取发音人失败：${(e as Error).message}`, 'error');
+    if (force) store.toast(`获取发音人失败：${cleanIpcErrorMessage(e)}`, 'error');
   } finally {
     loadingVoices.value = false;
   }
@@ -542,7 +543,7 @@ async function doImportText() {
     importDraft.value = '';
     importDialogOpen.value = false;
   } catch (e) {
-    store.toast(`导入失败：${(e as Error).message}`, 'error', 4000);
+    store.toast(`导入失败：${cleanIpcErrorMessage(e)}`, 'error', 4000);
   }
 }
 
@@ -630,7 +631,7 @@ async function runPreview(sel: EffectiveTtsSelection, sampleText = DEFAULT_TTS_P
     };
     await el.play();
   } catch (e) {
-    store.toast(`试听失败：${(e as Error).message}`, 'error', 4200);
+    store.toast(`试听失败：${cleanIpcErrorMessage(e)}`, 'error', 4200);
   } finally {
     previewing.value = false;
   }

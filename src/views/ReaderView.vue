@@ -1282,7 +1282,24 @@ const tts = useTtsPlayer({
   getAutoNextChapter: () => store.settings.ttsAutoNextChapter,
   onParagraphActive: (idx) => {
     const el = paraRefs.get(idx);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (!el) return;
+    if (isScrollPageMode.value) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    // 分页模式下自动将 currentPage 翻转到朗读段落所在页
+    const art = articleRef.value;
+    const boxW = Math.max(320, viewportW.value);
+    if (art) {
+      const relLeft = el.getBoundingClientRect().left - art.getBoundingClientRect().left;
+      const targetPage = Math.max(0, Math.min(totalPages.value - 1, Math.floor((relLeft + 8) / boxW)));
+      if (targetPage !== currentPage.value) {
+        currentPage.value = targetPage;
+      }
+      if (scrollRef.value && scrollRef.value.scrollLeft !== 0) {
+        scrollRef.value.scrollLeft = 0;
+      }
+    }
   },
   onChapterFinished: async () => {
     if (chapterIndex.value < chapters.value.length - 1) {
@@ -1600,16 +1617,30 @@ function stopAutoRead() {
   activeSheet.value = null;
 }
 
+function firstParagraphOnCurrentPage(): number {
+  if (isScrollPageMode.value || !articleRef.value) return 0;
+  const artLeft = articleRef.value.getBoundingClientRect().left;
+  const boxW = Math.max(320, viewportW.value);
+  const pageStart = currentPage.value * boxW - 12;
+  for (let i = 0; i < paragraphs.value.length; i++) {
+    const el = paraRefs.get(i);
+    if (!el) continue;
+    const relLeft = el.getBoundingClientRect().left - artLeft;
+    if (relLeft >= pageStart) return i;
+  }
+  return 0;
+}
+
 function onOpenReadAloud() {
   if (autoRead.active.value) autoRead.stop();
   activeSheet.value = 'aloud';
   if (!tts.playing.value) {
-    void tts.start(0);
+    void tts.start(firstParagraphOnCurrentPage());
   }
 }
 
 function onToggleTtsPlay() {
-  if (!tts.playing.value) void tts.start(0);
+  if (!tts.playing.value) void tts.start(firstParagraphOnCurrentPage());
   else tts.togglePause();
 }
 

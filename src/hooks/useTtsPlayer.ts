@@ -1,5 +1,6 @@
 import { onBeforeUnmount, ref } from 'vue';
 import type { StoryboardSegment, TtsEngineKind } from '../../shared/types';
+import { cleanIpcErrorMessage, isSpeakableText, sanitizeTtsText } from '../../shared/ttsText';
 
 export interface TtsPlayerOptions {
   getBookUrl: () => string;
@@ -165,13 +166,11 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
         emotion: params.emotion,
       })
       .catch((err) => {
-        // Never keep a rejected promise cached so retries work cleanly
         prefetchCache.delete(key);
         throw err;
       });
 
-    // Keep prefetch map small
-    if (prefetchCache.size > 12) {
+    if (prefetchCache.size > 6) {
       const firstKey = prefetchCache.keys().next().value;
       if (firstKey) prefetchCache.delete(firstKey);
     }
@@ -179,20 +178,33 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     return promise;
   }
 
+  /**
+   * 仅预取下 1 个可朗读段落（跳过省略号/纯标点），配合主进程持久单连接串行队列避免 429 限流
+   */
   function schedulePrefetch(fromIdx: number, token: number) {
     const paragraphs = opts.getParagraphs();
-    const lookahead = 2;
-    let queued = 0;
-    for (let i = fromIdx + 1; i < paragraphs.length && queued < lookahead; i++) {
-      const nextText = (paragraphs[i] || '').trim();
-      if (!nextText) continue;
-      queued++;
+    for (let i = fromIdx + 1; i < paragraphs.length; i++) {
+      const nextText = sanitizeTtsText(paragraphs[i] || '');
+      if (!isSpeakableText(nextText)) continue;
       const targetIdx = i;
       void resolveParagraphParams(targetIdx).then((p) => {
         if (token !== sessionToken || !playing.value) return;
         if (p.engine === 'system' || p.engine === 'source_audio') return;
         requestSynthesis(targetIdx, nextText, p, token).catch(() => undefined);
       });
+      break;
+    }
+  }
+
+  async function waitSilentPause(ms: number, token: number) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (token !== sessionToken || !playing.value) return;
+      if (paused.value) {
+        await new Promise((r) => setTimeout(r, 120));
+        continue;
+      }
+      await new Promise((r) => setTimeout(r, Math.min(80, end - Date.now())));
     }
   }
 
@@ -238,9 +250,22 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
       return;
     }
 
-    const text = (paragraphs[idx] || '').trim();
-    if (!text) {
-      await playFrom(idx + 1, token);
+    const rawText = paragraphs[idx] || '';
+    const text = sanitizeTtsText(rawText);
+
+    // 对齐 App 端 AppPattern.notReadAloudRegex：省略号/纯标点/分割线等不可发音段落自然短停跳过，绝不发给 TTS
+    if (!isSpeakableText(text)) {
+      loading.value = false;
+      currentIndex.value = idx;
+      opts.onParagraphActive(idx);
+      if (text.length > 0) {
+        // 非空纯标点（如 …… / --------）保留 220ms 呼吸停顿，空行直接跳过
+        schedulePrefetch(idx, token);
+        await waitSilentPause(220, token);
+      }
+      if (token === sessionToken && playing.value) {
+        await playFrom(idx + 1, token);
+      }
       return;
     }
 
@@ -264,7 +289,6 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
         if (token !== sessionToken) return;
         loading.value = false;
         lastUsedEngine.value = res.usedEngine;
-        // Kick off lookahead synthesis for next 2 paragraphs while current plays
         schedulePrefetch(idx, token);
         await playBase64Audio(res.audioBase64, res.mimeType, opts.getVolume(), token);
       }
@@ -274,7 +298,8 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
     } catch (e) {
       loading.value = false;
       if (token !== sessionToken) return;
-      const errMsg = (e as Error).message || '未知错误';
+      if ((e as Error)?.name === 'AbortError') return;
+      const errMsg = cleanIpcErrorMessage(e);
       const allowFallback = Boolean(opts.getFallbackToSystem?.());
       if (allowFallback) {
         if (fallbackWarnedToken !== token) {
@@ -292,7 +317,7 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
           // fall through to explicit error stop
         }
       }
-      opts.onError(`朗读合成失败: ${errMsg}`);
+      opts.onError(`朗读合成失败：${errMsg}`);
       stop();
     }
   }
@@ -304,9 +329,13 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
       el.volume = Math.max(0, Math.min(1, volume));
       audioEl = el;
       el.onended = () => resolve();
-      el.onerror = () => reject(new Error('音频解码播放失败'));
+      el.onerror = () => {
+        if (token !== sessionToken) resolve();
+        else reject(new Error('音频解码播放失败'));
+      };
       el.play().catch((err) => {
-        if (token === sessionToken) reject(err);
+        if (token !== sessionToken || err?.name === 'AbortError') resolve();
+        else reject(err);
       });
     });
   }
@@ -360,7 +389,13 @@ export function useTtsPlayer(opts: TtsPlayerOptions) {
 
   function jumpParagraph(delta: number) {
     if (!playing.value) return;
-    const next = Math.max(0, currentIndex.value + delta);
+    const paragraphs = opts.getParagraphs();
+    const step = delta >= 0 ? 1 : -1;
+    let next = Math.max(0, Math.min(paragraphs.length - 1, currentIndex.value + delta));
+    // 对齐 App 端 BaseReadAloudService：上下句跳过纯标点/省略号段落
+    while (next > 0 && next < paragraphs.length - 1 && !isSpeakableText(paragraphs[next] || '')) {
+      next += step;
+    }
     void start(next);
   }
 

@@ -12,9 +12,10 @@ import type {
   TtsScriptVoice,
 } from '../../shared/types';
 import { EDGE_TTS_VOICES } from '../../shared/defaults';
+import { isSpeakableText, sanitizeTtsText, splitLongTtsText } from '../../shared/ttsText';
 import type { LegadoStore } from '../store';
 import { LegadoJsRuntime } from './legadoJsRuntime';
-import { TtsScriptEngineRuntime } from './ttsScriptEngine';
+import { buildWavHeader, TtsScriptEngineRuntime } from './ttsScriptEngine';
 import log from '../logger';
 
 const TRUSTED_CLIENT_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
@@ -22,6 +23,7 @@ const EDGE_WSS_PRIMARY = 'wss://api.msedgeservices.com/tts/cognitiveservices/web
 const EDGE_CHROMIUM_FULL = '143.0.3650.75';
 const EDGE_CHROMIUM_MAJOR = '143';
 const EDGE_GEC_VERSION = `1-${EDGE_CHROMIUM_FULL}`;
+const EDGE_IDLE_CLOSE_MS = 45_000;
 
 function escapeXml(str: string): string {
   return str
@@ -33,11 +35,22 @@ function escapeXml(str: string): string {
 }
 
 function generateSecMsGec(clockSkewSec = 0): string {
-  // Windows FILETIME ticks (100ns intervals since 1601-01-01) rounded down to 5-minute window
   const unixSec = Date.now() / 1000 + clockSkewSec;
   const winTicks = Math.floor((unixSec + 11644473600) / 300) * 300 * 10_000_000;
   const str = `${winTicks}${TRUSTED_CLIENT_TOKEN}`;
   return crypto.createHash('sha256').update(str, 'ascii').digest('hex').toUpperCase();
+}
+
+function buildSilentWavBase64(durationMs = 240): string {
+  const sampleRate = 16000;
+  const numSamples = Math.max(160, Math.round((sampleRate * durationMs) / 1000));
+  const pcm = Buffer.alloc(numSamples * 2, 0);
+  const header = buildWavHeader(pcm.length, { sampleRate, channels: 1, bitsPerSample: 16 });
+  return Buffer.concat([header, pcm]).toString('base64');
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
 }
 
 export interface SynthesizeOptions {
@@ -59,10 +72,24 @@ export interface SynthesizeResult {
   usedEngine: TtsEngineKind;
 }
 
+class EdgeHttpError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode?: number,
+  ) {
+    super(message);
+  }
+}
+
 export class TtsEngineService {
   public readonly scriptRuntime: TtsScriptEngineRuntime;
   private readonly jsRuntime: LegadoJsRuntime;
   private edgeClockSkewSec = 0;
+
+  // Single persistent Edge WebSocket + strict serial FIFO queue (eliminates HTTP 429 burst handshakes)
+  private edgeWs: WebSocket | null = null;
+  private edgeIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private edgeQueue: Promise<unknown> = Promise.resolve();
 
   constructor(private store: LegadoStore) {
     this.scriptRuntime = new TtsScriptEngineRuntime(store);
@@ -127,7 +154,6 @@ export class TtsEngineService {
         return { engine: genderBind.engine, voiceId: genderBind.voiceId, rate: genderBind.rate };
       }
 
-      // Smart default gender differentiation with built-in Edge voices
       if (fallbackEngine === 'edge') {
         if (segment.speakerGender === 'male') {
           return { engine: 'edge', voiceId: 'zh-CN-YunxiNeural' };
@@ -147,8 +173,15 @@ export class TtsEngineService {
   }
 
   async synthesize(opts: SynthesizeOptions): Promise<SynthesizeResult> {
-    const cleanText = opts.text.replace(/\s+/g, ' ').trim();
-    if (!cleanText) throw new Error('朗读文本为空');
+    const cleanText = sanitizeTtsText(opts.text);
+    // Align with Android AppPattern.notReadAloudRegex: pure punctuation/ellipsis/whitespace -> brief silent WAV
+    if (!isSpeakableText(cleanText)) {
+      return {
+        audioBase64: buildSilentWavBase64(240),
+        mimeType: 'audio/wav',
+        usedEngine: opts.engine,
+      };
+    }
 
     if (opts.engine === 'script') {
       const engineId = opts.scriptEngineId || this.store.getSettings().ttsScriptEngineId;
@@ -193,43 +226,56 @@ export class TtsEngineService {
     throw new Error('FALLBACK_WEB_SPEECH');
   }
 
-  async synthesizeEdgeTts(
-    text: string,
-    voice: string,
-    rate = 1.0,
-    pitchHz = 0,
-  ): Promise<SynthesizeResult> {
-    try {
-      return await this.runEdgeWsOnce(text, voice, rate, pitchHz, this.edgeClockSkewSec);
-    } catch (firstErr) {
-      const msg = (firstErr as Error).message || '';
-      log.warn('[tts] Edge TTS 首次请求失败，尝试校准时钟重试:', msg);
-      return await this.runEdgeWsOnce(text, voice, rate, pitchHz, this.edgeClockSkewSec);
+  // ==================== Edge Persistent WS + Serial Queue + 429 Backoff ====================
+
+  private enqueueEdgeTask<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.edgeQueue.then(task, task);
+    this.edgeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private resetEdgeIdleTimer() {
+    if (this.edgeIdleTimer) clearTimeout(this.edgeIdleTimer);
+    this.edgeIdleTimer = setTimeout(() => {
+      this.closeEdgeWs();
+    }, EDGE_IDLE_CLOSE_MS);
+  }
+
+  private closeEdgeWs() {
+    if (this.edgeIdleTimer) {
+      clearTimeout(this.edgeIdleTimer);
+      this.edgeIdleTimer = null;
+    }
+    if (this.edgeWs) {
+      try {
+        this.edgeWs.removeAllListeners();
+        this.edgeWs.close();
+      } catch {
+        // ignore
+      }
+      this.edgeWs = null;
     }
   }
 
-  private runEdgeWsOnce(
-    text: string,
-    voice: string,
-    rate: number,
-    pitchHz: number,
-    clockSkewSec: number,
-  ): Promise<SynthesizeResult> {
-    const reqId = crypto.randomUUID().replace(/-/g, '');
+  private ensureEdgeWs(): Promise<WebSocket> {
+    if (this.edgeWs && this.edgeWs.readyState === WebSocket.OPEN) {
+      this.resetEdgeIdleTimer();
+      return Promise.resolve(this.edgeWs);
+    }
+    this.closeEdgeWs();
+
+    const connId = crypto.randomUUID().replace(/-/g, '');
     const muid = crypto.randomBytes(16).toString('hex').toUpperCase();
-    // Clamp Edge SSML prosody rate to [-50%, +150%]
-    const ratePct = Math.max(-50, Math.min(150, Math.round((rate - 1) * 100)));
-    const rateStr = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
-    const pitchInt = Math.max(-50, Math.min(50, Math.round(pitchHz)));
-    const pitchStr = `${pitchInt >= 0 ? '+' : ''}${pitchInt}Hz`;
-    const gec = generateSecMsGec(clockSkewSec);
+    const gec = generateSecMsGec(this.edgeClockSkewSec);
     const url =
       `${EDGE_WSS_PRIMARY}?Ocp-Apim-Subscription-Key=${TRUSTED_CLIENT_TOKEN}` +
-      `&Sec-MS-GEC=${gec}&Sec-MS-GEC-Version=${EDGE_GEC_VERSION}&ConnectionId=${reqId}`;
+      `&Sec-MS-GEC=${gec}&Sec-MS-GEC-Version=${EDGE_GEC_VERSION}&ConnectionId=${connId}`;
 
-    return new Promise<SynthesizeResult>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      let done = false;
+    return new Promise<WebSocket>((resolve, reject) => {
+      let settled = false;
       let httpStatus: number | undefined;
 
       const ws = new WebSocket(url, {
@@ -245,23 +291,6 @@ export class TtsEngineService {
         handshakeTimeout: 10000,
       });
 
-      const cleanup = () => {
-        clearTimeout(timer);
-        try {
-          ws.close();
-        } catch {
-          // ignore
-        }
-      };
-
-      const timer = setTimeout(() => {
-        if (!done) {
-          done = true;
-          cleanup();
-          reject(new Error('Edge 神经语音合成超时（15s）'));
-        }
-      }, 15000);
-
       ws.on('unexpected-response', (_req, res) => {
         httpStatus = res.statusCode;
         const dateHeader = res.headers.date;
@@ -272,9 +301,20 @@ export class TtsEngineService {
             log.info('[tts] Calibrated Edge clock skew (sec):', Math.round(this.edgeClockSkewSec));
           }
         }
+        if (!settled) {
+          settled = true;
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          reject(new EdgeHttpError(`Edge 神经语音握手被拒绝 (HTTP ${httpStatus})`, httpStatus));
+        }
       });
 
       ws.on('open', () => {
+        if (settled) return;
+        settled = true;
         const ts = new Date().toUTCString();
         const configMsg =
           `X-Timestamp:${ts}\r\n` +
@@ -291,40 +331,70 @@ export class TtsEngineService {
             },
           });
         ws.send(configMsg);
-
-        const langMatch = voice.match(/^([a-z]{2}-[A-Z]{2})/);
-        const xmlLang = langMatch ? langMatch[1] : 'zh-CN';
-        const ssml =
-          `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${xmlLang}'>` +
-          `<voice name='${escapeXml(voice)}'>` +
-          `<prosody pitch='${pitchStr}' rate='${rateStr}' volume='+0%'>${escapeXml(text)}</prosody>` +
-          `</voice></speak>`;
-
-        const ssmlMsg =
-          `X-RequestId:${reqId}\r\n` +
-          `Content-Type:application/ssml+xml\r\n` +
-          `X-Timestamp:${ts}\r\n` +
-          `Path:ssml\r\n\r\n` +
-          ssml;
-        ws.send(ssmlMsg);
+        this.edgeWs = ws;
+        ws.on('close', () => {
+          if (this.edgeWs === ws) this.edgeWs = null;
+        });
+        ws.on('error', () => {
+          if (this.edgeWs === ws) this.closeEdgeWs();
+        });
+        this.resetEdgeIdleTimer();
+        resolve(ws);
       });
 
-      ws.on('message', (data, isBinary) => {
+      ws.on('error', (err) => {
+        if (!settled) {
+          settled = true;
+          const detail = httpStatus ? `HTTP ${httpStatus}` : err.message;
+          reject(new EdgeHttpError(`Edge 神经语音连接失败 (${detail})`, httpStatus));
+        }
+      });
+    });
+  }
+
+  private sendEdgeTurn(ws: WebSocket, text: string, voice: string, rate: number, pitchHz: number): Promise<Buffer> {
+    const reqId = crypto.randomUUID().replace(/-/g, '');
+    const ratePct = Math.max(-50, Math.min(150, Math.round((rate - 1) * 100)));
+    const rateStr = `${ratePct >= 0 ? '+' : ''}${ratePct}%`;
+    const pitchInt = Math.max(-50, Math.min(50, Math.round(pitchHz)));
+    const pitchStr = `${pitchInt >= 0 ? '+' : ''}${pitchInt}Hz`;
+    const langMatch = voice.match(/^([a-z]{2}-[A-Z]{2})/);
+    const xmlLang = langMatch ? langMatch[1] : 'zh-CN';
+    const ts = new Date().toUTCString();
+
+    const ssml =
+      `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${xmlLang}'>` +
+      `<voice name='${escapeXml(voice)}'>` +
+      `<prosody pitch='${pitchStr}' rate='${rateStr}' volume='+0%'>${escapeXml(text)}</prosody>` +
+      `</voice></speak>`;
+
+    const ssmlMsg =
+      `X-RequestId:${reqId}\r\n` +
+      `Content-Type:application/ssml+xml\r\n` +
+      `X-Timestamp:${ts}\r\n` +
+      `Path:ssml\r\n\r\n` +
+      ssml;
+
+    return new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let done = false;
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        ws.off('message', onMessage);
+        ws.off('close', onClose);
+        ws.off('error', onError);
+      };
+
+      const onMessage = (data: WebSocket.RawData, isBinary: boolean) => {
+        if (done) return;
         if (!isBinary) {
           const msg = data.toString('utf8');
           if (msg.includes('Path:turn.end')) {
             done = true;
             cleanup();
-            const merged = Buffer.concat(chunks);
-            if (merged.length === 0) {
-              reject(new Error(`Edge 神经语音返回空音频（音色 ${voice} 可能不可用）`));
-            } else {
-              resolve({
-                audioBase64: merged.toString('base64'),
-                mimeType: 'audio/mpeg',
-                usedEngine: 'edge',
-              });
-            }
+            this.resetEdgeIdleTimer();
+            resolve(Buffer.concat(chunks));
           }
           return;
         }
@@ -334,40 +404,123 @@ export class TtsEngineService {
         if (idx >= 0) {
           chunks.push(buf.subarray(idx + marker.length));
         }
-      });
+      };
 
-      ws.on('error', (err) => {
+      const onClose = () => {
+        if (done) return;
+        done = true;
+        cleanup();
+        const merged = Buffer.concat(chunks);
+        if (merged.length > 0) resolve(merged);
+        else reject(new EdgeHttpError('Edge 神经语音连接中断'));
+      };
+
+      const onError = (err: Error) => {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject(new EdgeHttpError(`Edge 神经语音传输失败: ${err.message}`));
+      };
+
+      const timer = setTimeout(() => {
         if (!done) {
           done = true;
           cleanup();
-          const detail = httpStatus ? `HTTP ${httpStatus}` : err.message;
-          log.warn('[tts] Edge WS error:', detail);
-          reject(new Error(`Edge 神经语音连接失败 (${detail})`));
+          this.closeEdgeWs();
+          reject(new EdgeHttpError('Edge 神经语音合成超时（15s）'));
         }
-      });
+      }, 15000);
 
-      ws.on('close', () => {
+      ws.on('message', onMessage);
+      ws.once('close', onClose);
+      ws.once('error', onError);
+
+      try {
+        ws.send(ssmlMsg);
+      } catch (err) {
         if (!done) {
           done = true;
           cleanup();
-          const merged = Buffer.concat(chunks);
-          if (merged.length > 0) {
-            resolve({
-              audioBase64: merged.toString('base64'),
-              mimeType: 'audio/mpeg',
-              usedEngine: 'edge',
-            });
-          } else {
-            reject(
-              new Error(
-                httpStatus
-                  ? `Edge 神经语音握手被拒绝 (HTTP ${httpStatus})`
-                  : 'Edge 神经语音连接异常断开',
-              ),
-            );
-          }
+          this.closeEdgeWs();
+          reject(new EdgeHttpError(`Edge 神经语音发送失败: ${(err as Error).message}`));
         }
-      });
+      }
+    });
+  }
+
+  private async synthesizeEdgeChunkSerial(
+    text: string,
+    voice: string,
+    rate: number,
+    pitchHz: number,
+  ): Promise<Buffer> {
+    const backoffDelays = [1200, 2600, 4500];
+    let lastErr: Error | null = null;
+
+    for (let attempt = 0; attempt <= backoffDelays.length; attempt++) {
+      try {
+        const ws = await this.ensureEdgeWs();
+        return await this.sendEdgeTurn(ws, text, voice, rate, pitchHz);
+      } catch (err) {
+        lastErr = err as Error;
+        this.closeEdgeWs();
+        const status = err instanceof EdgeHttpError ? err.statusCode : undefined;
+        log.warn(`[tts] Edge TTS attempt ${attempt + 1} failed:`, lastErr.message);
+
+        if (attempt >= backoffDelays.length) break;
+
+        if (status === 429 || status === 503) {
+          const jitter = Math.round(Math.random() * 400);
+          await sleep(backoffDelays[attempt] + jitter);
+        } else if (status === 403) {
+          // Clock skew was calibrated in unexpected-response; short wait then retry once
+          if (attempt >= 1) break;
+          await sleep(300);
+        } else {
+          await sleep(450 * (attempt + 1));
+        }
+      }
+    }
+    throw lastErr || new Error('Edge 神经语音合成失败');
+  }
+
+  async synthesizeEdgeTts(
+    text: string,
+    voice: string,
+    rate = 1.0,
+    pitchHz = 0,
+  ): Promise<SynthesizeResult> {
+    const chunks = splitLongTtsText(text, 450);
+    if (chunks.length === 0) {
+      return {
+        audioBase64: buildSilentWavBase64(240),
+        mimeType: 'audio/wav',
+        usedEngine: 'edge',
+      };
+    }
+
+    return this.enqueueEdgeTask(async () => {
+      const mp3Buffers: Buffer[] = [];
+      for (const chunk of chunks) {
+        if (!isSpeakableText(chunk)) continue;
+        const buf = await this.synthesizeEdgeChunkSerial(chunk, voice, rate, pitchHz);
+        if (buf.length > 0) mp3Buffers.push(buf);
+      }
+      const merged = Buffer.concat(mp3Buffers);
+      if (merged.length === 0) {
+        // Rare exotic symbol text that Edge considers silent -> graceful brief pause instead of fatal error
+        log.info('[tts] Edge returned 0 bytes for text, returning brief silent WAV:', text.slice(0, 40));
+        return {
+          audioBase64: buildSilentWavBase64(240),
+          mimeType: 'audio/wav',
+          usedEngine: 'edge',
+        };
+      }
+      return {
+        audioBase64: merged.toString('base64'),
+        mimeType: 'audio/mpeg',
+        usedEngine: 'edge',
+      };
     });
   }
 
@@ -407,7 +560,6 @@ export class TtsEngineService {
     const speakSpeed = Math.round(rate * 10);
     let rawUrl = cfg.url.trim();
 
-    // Support Android legado @js: URL scripts in httpTTS.json
     if (rawUrl.startsWith('@js:') || rawUrl.startsWith('<js>')) {
       const jsCode = rawUrl.startsWith('@js:')
         ? rawUrl.slice(4)

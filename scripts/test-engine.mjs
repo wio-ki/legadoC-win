@@ -44,6 +44,14 @@ await esbuild.build({
   plugins: [electronMockPlugin],
 });
 
+await esbuild.build({
+  entryPoints: ['shared/ttsText.ts'],
+  outfile: path.join(tmpDir, 'ttsText.js'),
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+});
+
 const {
   evaluateStringRule,
   evaluateElementsRule,
@@ -63,6 +71,15 @@ const {
   extractJsonByPath,
   buildWavHeader,
 } = await import(`file:///${path.join(tmpDir, 'engine/ttsScriptEngine.js').replace(/\\/g, '/')}`);
+const { TtsEngineService } = await import(
+  `file:///${path.join(tmpDir, 'engine/ttsEngine.js').replace(/\\/g, '/')}`
+);
+const {
+  isSpeakableText,
+  sanitizeTtsText,
+  splitLongTtsText,
+  cleanIpcErrorMessage,
+} = await import(`file:///${path.join(tmpDir, 'ttsText.js').replace(/\\/g, '/')}`);
 
 const { BookSourceEngine } = await import(
   `file:///${path.join(tmpDir, 'engine/bookSourceEngine.js').replace(/\\/g, '/')}`
@@ -581,4 +598,37 @@ test('V2 TtsScriptEngineRuntime loads all 5 official Android TTS scripts, option
   assert.equal(wavHdr.subarray(0, 4).toString('ascii'), 'RIFF');
   assert.equal(wavHdr.subarray(8, 12).toString('ascii'), 'WAVE');
   assert.equal(wavHdr.readUInt32LE(40), 1024);
+});
+
+test('TTS text filtering skips ellipsis/punctuation-only lines, strips XML control chars, splits long paragraphs, and returns silent WAV defensively', async () => {
+  // Non-speakable punctuation/symbol/whitespace lines
+  for (const s of ['', '   ', '........', '……', '————', '***', '【】', '「」', '\u200B\uFEFF', '🔥🎉']) {
+    assert.equal(isSpeakableText(s), false, `expected non-speakable: ${JSON.stringify(s)}`);
+  }
+  // Speakable lines (including quoted ellipsis, numbers, single CJK char)
+  for (const s of ['“杨过……”', '【凡签到者，可增加10cm，地方任选！】', '嗯', '10086', 'A < B && C > D']) {
+    assert.equal(isSpeakableText(s), true, `expected speakable: ${JSON.stringify(s)}`);
+  }
+
+  // Strips illegal XML 1.0 control characters
+  assert.equal(sanitizeTtsText('正常\u0000文字\u000B测试\u200B'), '正常文字测试');
+
+  // Splits long paragraph at natural sentence boundaries
+  const longText = '杨过十二岁这年，最大的愿望就两个。第一，别断胳膊。第二，别饿死。'.repeat(30);
+  const chunks = splitLongTtsText(longText, 300);
+  assert.ok(chunks.length >= 3);
+  assert.ok(chunks.every((c) => c.length <= 300));
+
+  // Cleans Electron IPC error wrapper prefix
+  assert.equal(
+    cleanIpcErrorMessage("Error invoking remote method 'tts:synthesize': Error: Edge 神经语音握手被拒绝 (HTTP 429)"),
+    'Edge 神经语音握手被拒绝 (HTTP 429)',
+  );
+
+  // Defensive non-speakable synthesis returns valid silent WAV without touching network
+  const store = new LegadoStore(path.join(tmpDir, 'tts-silent-db'));
+  const ttsSvc = new TtsEngineService(store);
+  const res = await ttsSvc.synthesize({ text: '........', engine: 'edge', voiceId: 'zh-CN-XiaoxiaoNeural' });
+  assert.equal(res.mimeType, 'audio/wav');
+  assert.ok(Buffer.from(res.audioBase64, 'base64').subarray(0, 4).toString('ascii') === 'RIFF');
 });
