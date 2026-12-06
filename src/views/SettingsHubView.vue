@@ -75,10 +75,15 @@
         </div>
       </section>
 
-      <!-- ==================== 3. 听书 TTS 引擎与 HTTP TTS ==================== -->
+      <!-- ==================== 3. 听书 TTS 引擎与 V2 脚本 / HTTP TTS ==================== -->
       <section v-else-if="store.subPage === 'tts'" class="hub-stack">
         <div class="hub-card lc-surface">
-          <h3>默认听书引擎与音色</h3>
+          <div class="row-head">
+            <h3>默认听书引擎与音色</h3>
+            <button class="lc-btn sm primary" @click="ttsEngineDialogOpen = true">
+              打开引擎管理 / V2 脚本 / 试听
+            </button>
+          </div>
           <div class="form-grid">
             <label>
               <span>朗读引擎</span>
@@ -87,14 +92,15 @@
                 class="lc-select"
                 @change="store.saveSettings({ ttsEngine: ($event.target as HTMLSelectElement).value as TtsEngineKind })"
               >
-                <option value="edge">微软 Edge 神经语音（免费高质量推荐）</option>
-                <option value="http">自定义 HTTP TTS（兼容阅读3.0/C 模板）</option>
+                <option value="edge">微软 Edge 神经语音（官方直连 · 免费推荐）</option>
+                <option value="script">V2 脚本朗读引擎（对齐阅读C App 端）</option>
+                <option value="http">自定义 HTTP TTS（兼容阅读3.0/C @js 模板）</option>
                 <option value="openai">OpenAI 兼容 TTS (/audio/speech)</option>
                 <option value="system">Windows 系统内置语音（完全离线）</option>
               </select>
             </label>
-            <label>
-              <span>默认发音人</span>
+            <label v-if="store.settings.ttsEngine === 'edge'">
+              <span>默认 Edge 发音人</span>
               <select
                 :value="store.settings.ttsVoiceId"
                 class="lc-select"
@@ -102,6 +108,19 @@
               >
                 <option v-for="v in store.builtinTtsVoices" :key="v.id" :value="v.id">
                   {{ v.name }}
+                </option>
+              </select>
+            </label>
+            <label v-else-if="store.settings.ttsEngine === 'script'">
+              <span>当前 V2 脚本引擎</span>
+              <select
+                :value="store.settings.ttsScriptEngineId || ''"
+                class="lc-select"
+                @change="store.saveSettings({ ttsScriptEngineId: ($event.target as HTMLSelectElement).value })"
+              >
+                <option value="">请选择 V2 脚本引擎</option>
+                <option v-for="eng in store.ttsScriptEngines" :key="eng.id" :value="eng.id">
+                  {{ eng.name }}{{ eng.enabled ? '' : '（未启用）' }}
                 </option>
               </select>
             </label>
@@ -132,8 +151,41 @@
               />
               <span>开启 TTS 音频本地磁盘缓存（已朗读或预缓存段落离线秒播）</span>
             </label>
+            <label class="inline-check">
+              <input
+                type="checkbox"
+                :checked="store.settings.ttsFallbackToSystem"
+                @change="store.saveSettings({ ttsFallbackToSystem: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>在线合成失败时自动降级 Windows 系统语音（默认关闭，失败直接弹窗报错）</span>
+            </label>
           </div>
         </div>
+
+        <div class="hub-card lc-surface">
+          <div class="row-head">
+            <h3>V2 脚本朗读引擎 ({{ store.ttsScriptEngines.length }})</h3>
+            <button class="lc-btn sm primary" @click="ttsEngineDialogOpen = true">
+              配置 / 导入 V2 脚本
+            </button>
+          </div>
+          <div v-for="eng in store.ttsScriptEngines" :key="eng.id" class="item-row">
+            <div class="ir-main">
+              <strong>
+                {{ eng.name }}
+                <span class="lc-badge">{{ eng.enabled ? 'V2 · 已启用' : 'V2 · 未启用' }}</span>
+              </strong>
+              <div class="ir-sub">{{ eng.description || eng.url }}</div>
+            </div>
+            <button class="lc-btn sm" @click="ttsEngineDialogOpen = true">配置</button>
+          </div>
+        </div>
+
+        <SpeakEngineDialog
+          v-model:open="ttsEngineDialogOpen"
+          :current-selection="globalTtsSelection"
+          @applied="() => store.toast('全局朗读引擎配置已更新', 'success')"
+        />
 
         <div class="hub-card lc-surface">
           <div class="row-head">
@@ -464,6 +516,7 @@ import { ArrowLeft } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
 import { PRESET_HIGHLIGHT_RULES } from '../../shared/defaults';
 import GlassDialog from '@/components/GlassDialog.vue';
+import SpeakEngineDialog, { type EffectiveTtsSelection } from '@/components/reader/SpeakEngineDialog.vue';
 import type {
   GlassEffectMode,
   HighlightRule,
@@ -473,6 +526,14 @@ import type {
 } from '../../shared/types';
 
 const store = useAppStore();
+const ttsEngineDialogOpen = ref(false);
+const globalTtsSelection = computed<EffectiveTtsSelection>(() => ({
+  engine: store.settings.ttsEngine,
+  voiceId: store.settings.ttsVoiceId,
+  httpTtsId: store.settings.ttsHttpId,
+  scriptEngineId: store.settings.ttsScriptEngineId,
+  styleId: store.settings.ttsStyleId,
+}));
 
 const THEME_MODES: Array<{ id: ThemeMode; label: string }> = [
   { id: 'auto', label: '跟随系统' },

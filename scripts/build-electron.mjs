@@ -30,3 +30,15 @@ await Promise.all([
     outfile: path.join(outDir, 'preload.cjs'),
   }),
 ]);
+
+// Copy built-in V2 TTS script assets into dist-electron/tts/
+const ttsAssetsSrc = path.join(root, 'electron/assets/tts');
+const ttsAssetsDst = path.join(outDir, 'tts');
+if (fs.existsSync(ttsAssetsSrc)) {
+  fs.mkdirSync(ttsAssetsDst, { recursive: true });
+  for (const file of fs.readdirSync(ttsAssetsSrc)) {
+    if (file.endsWith('.js')) {
+      fs.copyFileSync(path.join(ttsAssetsSrc, file), path.join(ttsAssetsDst, file));
+    }
+  }
+}

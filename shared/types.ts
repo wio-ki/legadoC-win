@@ -31,6 +31,8 @@ export interface BookReadConfig {
   useReplaceRule?: boolean;
   delTag?: number;
   ttsEngine?: string;
+  ttsVoiceId?: string;
+  ttsStyleId?: string;
   splitLongChapter?: boolean;
   readSimulating?: boolean;
   aiChapterPurifyEnabled?: boolean;
@@ -441,7 +443,58 @@ export interface PendingReviewComment {
 
 // ==================== 听书 TTS 与多角色演播 ====================
 
-export type TtsEngineKind = 'edge' | 'http' | 'openai' | 'system' | 'source_audio';
+export type TtsEngineKind = 'edge' | 'script' | 'http' | 'openai' | 'system' | 'source_audio';
+
+export interface TtsVoiceStyle {
+  id: string;
+  name: string;
+  value?: string;
+  tag?: string;
+}
+
+export interface TtsScriptOption {
+  key: string;
+  label?: string;
+  type?: string; // text | password | select | number | boolean | random_number
+  defaultValue?: string;
+  values?: Array<string | { label: string; value: string }>;
+  hint?: string;
+}
+
+export interface TtsScriptVoice {
+  id: string;
+  name: string;
+  language?: string;
+  gender?: string;
+  style?: string;
+  tags?: string[];
+  sampleText?: string;
+  extra?: Record<string, unknown>;
+  styles?: TtsVoiceStyle[];
+}
+
+export interface TtsScriptEngine {
+  id: string;
+  name: string;
+  version?: string;
+  author?: string;
+  url?: string;
+  description?: string;
+  sampleText?: string;
+  enabled: boolean;
+  builtIn: boolean;
+  script: string;
+  optionValues: Record<string, string>;
+  contentType?: string;
+  activeVoiceId?: string;
+  activeStyleId?: string;
+  defaultSpeed: number; // 0..100 (50 = 1.0x)
+  defaultVolume: number; // 0..100
+  defaultPitch: number; // 0..100
+  voices: TtsScriptVoice[];
+  capabilities?: string[];
+  lastVoiceUpdateTime?: number;
+}
 
 export interface HttpTTS {
   id: number;
@@ -451,6 +504,7 @@ export interface HttpTTS {
   concurrentRate?: string;
   loginUrl?: string;
   loginUi?: string;
+  loginCheckJs?: string;
   header?: string;
   jsLib?: string;
   enabledCookieJar?: boolean;
@@ -740,10 +794,14 @@ export interface AppSettings {
   autoReadPauseOnWheel: boolean;
   autoReadResumeDelayMs: number;
 
-  // 听书 TTS（1:1 对齐 legadoC ReadAloudDialog）
+  // 听书 TTS（1:1 对齐 legadoC ReadAloudDialog / TtsEngineStore）
   ttsEngine: TtsEngineKind;
   ttsVoiceId: string;
   ttsHttpId?: number;
+  ttsScriptEngineId?: string;
+  ttsStyleId?: string;
+  ttsSystemVoiceName?: string;
+  ttsFallbackToSystem: boolean;
   ttsRate: number; // 0.5 - 5.0
   ttsFollowSystemRate: boolean;
   ttsVolume: number; // 0 - 1

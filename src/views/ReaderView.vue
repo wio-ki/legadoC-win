@@ -372,6 +372,7 @@
       :current-paragraph="tts.currentIndex.value"
       :total-paragraphs="paragraphs.length"
       :remaining-timer-sec="tts.remainingTimerSec.value"
+      :active-engine-label="activeTtsEngineLabel"
       @close="activeSheet = null"
       @prev-chapter="goPrevChapter"
       @next-chapter="goNextChapter"
@@ -627,54 +628,13 @@
       </template>
     </GlassDialog>
 
-    <!-- 朗读引擎选择弹窗（SpeakEngineDialog 1:1） -->
-    <GlassDialog v-model:open="enginePickerOpen" title="选择朗读引擎与音色" width="520px">
-      <div class="eng-form">
-        <label class="eng-field">
-          <span>朗读引擎</span>
-          <select
-            class="lc-select"
-            :value="store.settings.ttsEngine"
-            @change="store.saveSettings({ ttsEngine: ($event.target as HTMLSelectElement).value as any })"
-          >
-            <option value="edge">Edge 神经语音（推荐 · 免费）</option>
-            <option value="system">Windows 系统语音（离线）</option>
-            <option value="http">自定义 HTTP TTS</option>
-            <option value="openai">OpenAI TTS</option>
-          </select>
-        </label>
-
-        <label v-if="store.settings.ttsEngine === 'edge'" class="eng-field">
-          <span>神经音色</span>
-          <select
-            class="lc-select"
-            :value="store.settings.ttsVoiceId"
-            @change="store.saveSettings({ ttsVoiceId: ($event.target as HTMLSelectElement).value })"
-          >
-            <option v-for="v in store.builtinTtsVoices" :key="v.id" :value="v.id">
-              {{ v.name }}
-            </option>
-          </select>
-        </label>
-
-        <label v-if="store.settings.ttsEngine === 'http'" class="eng-field">
-          <span>HTTP TTS 配置</span>
-          <select
-            class="lc-select"
-            :value="store.settings.ttsHttpId || ''"
-            @change="store.saveSettings({ ttsHttpId: Number(($event.target as HTMLSelectElement).value) || undefined })"
-          >
-            <option value="">请选择 HTTP TTS</option>
-            <option v-for="h in store.httpTts" :key="h.id" :value="h.id">
-              {{ h.name }}
-            </option>
-          </select>
-        </label>
-      </div>
-      <template #footer>
-        <button class="lc-btn primary" @click="enginePickerOpen = false">确定</button>
-      </template>
-    </GlassDialog>
+    <!-- 朗读引擎选择弹窗（SpeakEngineDialog 1:1，含 V2 脚本引擎 / 试听 / 本书或通用生效） -->
+    <SpeakEngineDialog
+      v-model:open="enginePickerOpen"
+      :book-url="book?.bookUrl"
+      :current-selection="effectiveTtsSelection"
+      @applied="onTtsEngineApplied"
+    />
 
     <!-- AI 角色配音表弹窗 -->
     <GlassDialog v-model:open="roleCastOpen" :title="`AI 角色配音表 · ${book?.name || ''}`" width="600px">
@@ -777,6 +737,7 @@ import { useTtsPlayer } from '@/hooks/useTtsPlayer';
 import GlassDialog from '@/components/GlassDialog.vue';
 import SourceLoginDialog from '@/components/SourceLoginDialog.vue';
 import ReadMenuOverlay from '@/components/reader/ReadMenuOverlay.vue';
+import SpeakEngineDialog, { type EffectiveTtsSelection } from '@/components/reader/SpeakEngineDialog.vue';
 import AutoReadSheet from '@/components/reader/AutoReadSheet.vue';
 import ReadAloudSheet from '@/components/reader/ReadAloudSheet.vue';
 import ImmersiveAudioView from '@/components/reader/ImmersiveAudioView.vue';
@@ -1193,15 +1154,130 @@ watch(anyOverlayOpen, (open) => {
   else autoRead.resume();
 });
 
-// ==================== TTS ReadAloud ====================
+// ==================== TTS ReadAloud（支持本书覆盖 > 全局 + V2 脚本 + 预取无静默降级） ====================
+const effectiveTtsSelection = computed<EffectiveTtsSelection>(() => {
+  const perBook = book.value?.readConfig?.ttsEngine?.trim();
+  if (perBook) {
+    if (perBook.startsWith('script:')) {
+      const id = perBook.slice('script:'.length);
+      const sc = store.ttsScriptEngines.find((x) => x.id === id);
+      return {
+        engine: 'script',
+        scriptEngineId: id,
+        voiceId: book.value?.readConfig?.ttsVoiceId || sc?.activeVoiceId || '',
+        styleId: book.value?.readConfig?.ttsStyleId || sc?.activeStyleId || '',
+      };
+    }
+    if (perBook.startsWith('http:')) {
+      const id = Number(perBook.slice('http:'.length)) || undefined;
+      return { engine: 'http', voiceId: '', httpTtsId: id };
+    }
+    if (perBook === 'edge' || perBook === 'system' || perBook === 'openai') {
+      return {
+        engine: perBook,
+        voiceId: book.value?.readConfig?.ttsVoiceId || store.settings.ttsVoiceId,
+      };
+    }
+  }
+  if (store.settings.ttsEngine === 'script') {
+    const sc = store.ttsScriptEngines.find((x) => x.id === store.settings.ttsScriptEngineId);
+    return {
+      engine: 'script',
+      scriptEngineId: store.settings.ttsScriptEngineId,
+      voiceId: sc?.activeVoiceId || store.settings.ttsVoiceId,
+      styleId: store.settings.ttsStyleId || sc?.activeStyleId || '',
+    };
+  }
+  return {
+    engine: store.settings.ttsEngine,
+    voiceId: store.settings.ttsVoiceId,
+    httpTtsId: store.settings.ttsHttpId,
+    scriptEngineId: store.settings.ttsScriptEngineId,
+    styleId: store.settings.ttsStyleId,
+  };
+});
+
+const activeTtsEngineLabel = computed(() => {
+  const sel = effectiveTtsSelection.value;
+  if (sel.engine === 'edge') {
+    const v = store.builtinTtsVoices.find((x) => x.id === sel.voiceId);
+    const shortName = v ? v.name.split('（')[0] : '晓晓';
+    return `Edge · ${shortName}`;
+  }
+  if (sel.engine === 'script') {
+    const sc = store.ttsScriptEngines.find((x) => x.id === sel.scriptEngineId);
+    return sc ? `V2 · ${sc.name}` : 'V2 脚本引擎';
+  }
+  if (sel.engine === 'http') {
+    const h = store.httpTts.find((x) => x.id === sel.httpTtsId);
+    return h ? h.name : 'HTTP TTS';
+  }
+  if (sel.engine === 'openai') return `OpenAI · ${sel.voiceId || 'alloy'}`;
+  if (sel.engine === 'source_audio') return '书源音频';
+  return '系统 TTS';
+});
+
+async function onTtsEngineApplied(scope: 'book' | 'global', sel: EffectiveTtsSelection) {
+  if (book.value) {
+    const encoded =
+      sel.engine === 'script'
+        ? `script:${sel.scriptEngineId || ''}`
+        : sel.engine === 'http'
+          ? `http:${sel.httpTtsId || ''}`
+          : sel.engine;
+    const nextReadConfig =
+      scope === 'book'
+        ? {
+            ...(book.value.readConfig || {}),
+            ttsEngine: encoded,
+            ttsVoiceId: sel.voiceId,
+            ttsStyleId: sel.styleId,
+          }
+        : {
+            ...(book.value.readConfig || {}),
+            ttsEngine: undefined,
+            ttsVoiceId: undefined,
+            ttsStyleId: undefined,
+          };
+    await window.legado.saveBook({
+      ...book.value,
+      readConfig: nextReadConfig,
+    });
+    await store.reloadBooks();
+  }
+  store.toast(
+    scope === 'book' ? `已设为本书朗读引擎：${activeTtsEngineLabel.value}` : `已设为全局朗读引擎：${activeTtsEngineLabel.value}`,
+    'success',
+  );
+  if (tts.playing.value) {
+    tts.restartCurrent();
+  }
+}
+
+let rateRestartTimer: ReturnType<typeof setTimeout> | null = null;
+watch(
+  () => [store.settings.ttsRate, store.settings.ttsFollowSystemRate],
+  () => {
+    if (!tts.playing.value) return;
+    if (rateRestartTimer) clearTimeout(rateRestartTimer);
+    rateRestartTimer = setTimeout(() => {
+      tts.restartCurrent();
+    }, 280);
+  },
+);
+
 const tts = useTtsPlayer({
   getBookUrl: () => book.value?.bookUrl || '',
   getParagraphs: () => paragraphs.value.map((p) => p.text),
-  getEngine: () => store.settings.ttsEngine,
-  getVoiceId: () => store.settings.ttsVoiceId,
+  getEngine: () => effectiveTtsSelection.value.engine,
+  getVoiceId: () => effectiveTtsSelection.value.voiceId,
   getRate: () => (store.settings.ttsFollowSystemRate ? 1.0 : store.settings.ttsRate),
   getVolume: () => store.settings.ttsVolume,
-  getHttpTtsId: () => store.settings.ttsHttpId,
+  getHttpTtsId: () => effectiveTtsSelection.value.httpTtsId,
+  getScriptEngineId: () => effectiveTtsSelection.value.scriptEngineId,
+  getStyleId: () => effectiveTtsSelection.value.styleId,
+  getSystemVoiceName: () => store.settings.ttsSystemVoiceName,
+  getFallbackToSystem: () => Boolean(store.settings.ttsFallbackToSystem),
   getMultiRoleEnabled: () => store.settings.ttsMultiRoleEnabled,
   getAutoNextChapter: () => store.settings.ttsAutoNextChapter,
   onParagraphActive: (idx) => {
@@ -1215,7 +1291,8 @@ const tts = useTtsPlayer({
     }
     return false;
   },
-  onError: (msg) => store.toast(msg, 'error'),
+  onError: (msg) => store.toast(msg, 'error', 4200),
+  onWarn: (msg) => store.toast(msg, 'info', 3600),
 });
 
 // ==================== Pagination & Navigation ====================

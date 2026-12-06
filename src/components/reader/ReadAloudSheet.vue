@@ -169,6 +169,7 @@ const props = defineProps<{
   currentParagraph: number;
   totalParagraphs: number;
   remainingTimerSec: number;
+  activeEngineLabel?: string;
 }>();
 
 const emit = defineEmits<{
@@ -198,8 +199,13 @@ const progressStartLabel = computed(() => `段 ${Math.max(1, props.currentParagr
 const progressEndLabel = computed(() => `段 ${Math.max(1, props.totalParagraphs)}`);
 
 const engineLabel = computed(() => {
+  if (props.activeEngineLabel) return props.activeEngineLabel;
   const e = store.settings.ttsEngine;
   if (e === 'edge') return 'Edge 神经语音';
+  if (e === 'script') {
+    const sc = store.ttsScriptEngines.find((x) => x.id === store.settings.ttsScriptEngineId);
+    return sc ? `V2 · ${sc.name}` : 'V2 脚本引擎';
+  }
   if (e === 'http') return 'HTTP TTS';
   if (e === 'openai') return 'OpenAI TTS';
   if (e === 'source_audio') return '书源音频';

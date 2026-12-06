@@ -27,6 +27,7 @@ import type {
   ReviewSnapshot,
   RssArticle,
   RssSource,
+  TtsScriptEngine,
 } from '../shared/types';
 import {
   BUILTIN_GROUPS,
@@ -48,6 +49,8 @@ export interface DatabaseSnapshot {
   highlightRules: HighlightRule[];
   illustrations: BookIllustration[];
   httpTts: HttpTTS[];
+  ttsScriptEngines: TtsScriptEngine[];
+  deletedTtsScriptIds: string[];
   ttsVoiceBindings: BookTtsVoiceBinding[];
   rssSources: RssSource[];
   rssStars: RssArticle[];
@@ -189,6 +192,8 @@ export class LegadoStore {
       highlightRules: readJsonSafe<HighlightRule[]>(this.tablePath('highlightRules'), []),
       illustrations: readJsonSafe<BookIllustration[]>(this.tablePath('illustrations'), []),
       httpTts: readJsonSafe<HttpTTS[]>(this.tablePath('httpTts'), []),
+      ttsScriptEngines: readJsonSafe<TtsScriptEngine[]>(this.tablePath('ttsScriptEngines'), []),
+      deletedTtsScriptIds: readJsonSafe<string[]>(this.tablePath('deletedTtsScriptIds'), []),
       ttsVoiceBindings: readJsonSafe<BookTtsVoiceBinding[]>(
         this.tablePath('ttsVoiceBindings'),
         [],
@@ -655,6 +660,41 @@ export class LegadoStore {
     this.db.httpTts = this.db.httpTts.filter((x) => x.id !== id);
     this.saveTable('httpTts');
     return this.db.httpTts;
+  }
+
+  getSavedTtsScriptEngines(): TtsScriptEngine[] {
+    return this.db.ttsScriptEngines;
+  }
+
+  getDeletedTtsScriptIds(): string[] {
+    return this.db.deletedTtsScriptIds;
+  }
+
+  saveTtsScriptEngine(engine: TtsScriptEngine): TtsScriptEngine[] {
+    const idx = this.db.ttsScriptEngines.findIndex((x) => x.id === engine.id);
+    if (idx >= 0) this.db.ttsScriptEngines[idx] = engine;
+    else this.db.ttsScriptEngines.push(engine);
+    if (this.db.deletedTtsScriptIds.includes(engine.id)) {
+      this.db.deletedTtsScriptIds = this.db.deletedTtsScriptIds.filter((id) => id !== engine.id);
+      this.saveTable('deletedTtsScriptIds');
+    }
+    this.saveTable('ttsScriptEngines');
+    return this.db.ttsScriptEngines;
+  }
+
+  deleteTtsScriptEngine(id: string): TtsScriptEngine[] {
+    this.db.ttsScriptEngines = this.db.ttsScriptEngines.filter((x) => x.id !== id);
+    if (!this.db.deletedTtsScriptIds.includes(id)) {
+      this.db.deletedTtsScriptIds.push(id);
+      this.saveTable('deletedTtsScriptIds');
+    }
+    this.saveTable('ttsScriptEngines');
+    return this.db.ttsScriptEngines;
+  }
+
+  clearDeletedTtsScriptIds() {
+    this.db.deletedTtsScriptIds = [];
+    this.saveTable('deletedTtsScriptIds');
   }
 
   getTtsVoiceBindings(bookUrl?: string): BookTtsVoiceBinding[] {

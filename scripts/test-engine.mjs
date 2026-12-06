@@ -31,6 +31,8 @@ await esbuild.build({
     'electron/engine/localBookParser.ts',
     'electron/engine/bookSourceEngine.ts',
     'electron/engine/bookTools.ts',
+    'electron/engine/ttsScriptEngine.ts',
+    'electron/engine/ttsEngine.ts',
     'electron/engine/webServer.ts',
     'electron/store.ts',
   ],
@@ -38,6 +40,7 @@ await esbuild.build({
   bundle: true,
   platform: 'node',
   format: 'cjs',
+  external: ['bufferutil', 'utf-8-validate'],
   plugins: [electronMockPlugin],
 });
 
@@ -55,6 +58,11 @@ const { splitTxtChapters } = await import(
 const { LegadoStore } = await import(
   `file:///${path.join(tmpDir, 'store.js').replace(/\\/g, '/')}`
 );
+const {
+  TtsScriptEngineRuntime,
+  extractJsonByPath,
+  buildWavHeader,
+} = await import(`file:///${path.join(tmpDir, 'engine/ttsScriptEngine.js').replace(/\\/g, '/')}`);
 
 const { BookSourceEngine } = await import(
   `file:///${path.join(tmpDir, 'engine/bookSourceEngine.js').replace(/\\/g, '/')}`
@@ -516,4 +524,61 @@ test('postProcessChapter accurately parses 段评 base64 SVG, 本章说 qtbzs, �
   assert.equal(audioParsed.audioUrl, audioVodUrl);
   assert.equal(audioParsed.videoUrl, undefined);
   assert.equal(audioParsed.paragraphs.length, 0);
+});
+
+test('V2 TtsScriptEngineRuntime loads all 5 official Android TTS scripts, options, voices, styles, JSON path & WAV header', async () => {
+  const dataRoot = path.join(tmpDir, 'tts-v2-db');
+  const store = new LegadoStore(dataRoot);
+  const rt = new TtsScriptEngineRuntime(store);
+
+  const engines = rt.getEngines();
+  assert.equal(engines.length, 5);
+  const ids = engines.map((e) => e.id);
+  assert.ok(ids.includes('next_edge_proxy'));
+  assert.ok(ids.includes('multitts_forwarder'));
+  assert.ok(ids.includes('mimo_v25_tts'));
+  assert.ok(ids.includes('stepfun_stepaudio_2_5_tts_v2_manual'));
+  assert.ok(ids.includes('mossland_moss_tts'));
+
+  // Load options() & voices() for MiMo V2.5 & Mossland
+  const mimoOpts = await rt.loadOptions('mimo_v25_tts');
+  assert.ok(mimoOpts.some((o) => o.key === 'apiKey' && o.type === 'password'));
+  const mimoVoices = await rt.fetchVoices('mimo_v25_tts', true);
+  assert.equal(mimoVoices.length, 4);
+  assert.ok((mimoVoices[0].styles || []).length >= 10);
+
+  const mossVoices = await rt.fetchVoices('mossland_moss_tts', true);
+  assert.ok(mossVoices.length > 100);
+
+  // Import custom V2 JS script + classic HTTP TTS JSON
+  const customImport = rt.importText(`
+    // @name 单元测试脚本TTS
+    // @uuid unit_test_tts
+    // @audioType audio/mpeg
+    function options() { return [{ key: 'token', label: 'Token', type: 'text', defaultValue: 'abc' }]; }
+    function voices() { return [{ id: 'v1', name: '测试音色' }]; }
+    function synthesize(text, voice, params, options) {
+      return { url: 'https://tts.test/api?t=' + encodeURIComponent(text) + '&v=' + voice.id, method: 'GET' };
+    }
+  `);
+  assert.equal(customImport.kind, 'script');
+  assert.equal(customImport.count, 1);
+  assert.ok(rt.getEngineById('unit_test_tts'));
+
+  const httpImport = rt.importText(JSON.stringify([{ id: -999, name: '测试HTTP', url: 'https://demo.local/tts?t={{speakText}}' }]));
+  assert.equal(httpImport.kind, 'http');
+  assert.equal(httpImport.count, 1);
+
+  // JSON path extraction (MiMo audioExtract) & 44-byte PCM->WAV header
+  const extracted = extractJsonByPath(
+    { choices: [{ message: { audio: { data: 'UklGRg==' } } }] },
+    'choices[0].message.audio.data',
+  );
+  assert.equal(extracted, 'UklGRg==');
+
+  const wavHdr = buildWavHeader(1024, { sampleRate: 24000, channels: 1, bitsPerSample: 16 });
+  assert.equal(wavHdr.length, 44);
+  assert.equal(wavHdr.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(wavHdr.subarray(8, 12).toString('ascii'), 'WAVE');
+  assert.equal(wavHdr.readUInt32LE(40), 1024);
 });

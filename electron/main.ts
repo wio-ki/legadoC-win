@@ -54,6 +54,7 @@ import type {
   RssSource,
   StoryboardSegment,
   TtsEngineKind,
+  TtsScriptEngine,
 } from '../shared/types';
 
 let mainWindow: BrowserWindow | null = null;
@@ -533,30 +534,51 @@ function registerIpcHandlers() {
   ipcMain.handle('tts:http-list', () => store.getHttpTts());
   ipcMain.handle('tts:http-save', (_e, items: HttpTTS[]) => store.saveHttpTts(items));
   ipcMain.handle('tts:http-delete', (_e, id: number) => store.deleteHttpTts(id));
+  ipcMain.handle('tts:script-list', () => ttsEngine.getScriptEngines());
+  ipcMain.handle('tts:script-save', (_e, engine: TtsScriptEngine) =>
+    ttsEngine.saveScriptEngine(engine),
+  );
+  ipcMain.handle('tts:script-delete', (_e, id: string) => ttsEngine.deleteScriptEngine(id));
+  ipcMain.handle('tts:script-import', (_e, text: string) => ttsEngine.importScriptOrHttpText(text));
+  ipcMain.handle('tts:script-restore', () => ttsEngine.restoreBuiltinScripts());
+  ipcMain.handle('tts:script-options', (_e, engineId: string) =>
+    ttsEngine.loadScriptOptions(engineId),
+  );
+  ipcMain.handle('tts:script-voices', (_e, engineId: string, forceRefresh?: boolean) =>
+    ttsEngine.fetchScriptVoices(engineId, Boolean(forceRefresh)),
+  );
   ipcMain.handle('tts:bindings-list', (_e, bookUrl?: string) => store.getTtsVoiceBindings(bookUrl));
   ipcMain.handle('tts:bindings-save', (_e, b: BookTtsVoiceBinding) => store.saveTtsVoiceBinding(b));
   ipcMain.handle('tts:bindings-delete', (_e, id: string) => store.deleteTtsVoiceBinding(id));
   ipcMain.handle('tts:synthesize', async (_e, opts) => {
-    const useCache = store.getSettings().ttsDiskCacheEnabled && opts.bookUrl;
+    const useCache =
+      !opts.skipCache && store.getSettings().ttsDiskCacheEnabled && Boolean(opts.bookUrl);
+    const voiceKey = `${opts.engine}|${opts.scriptEngineId || opts.httpTtsId || ''}|${opts.voiceId || ''}|${opts.styleId || ''}`;
     if (useCache) {
       const hit = cacheManager.getCachedTtsAudio(
         opts.bookUrl,
-        opts.voiceId || '',
+        voiceKey,
         opts.rate ?? 1,
         opts.text || '',
       );
       if (hit) {
-        return { audioBase64: hit, mimeType: 'audio/mpeg', usedEngine: opts.engine, fromCache: true };
+        return {
+          audioBase64: hit.base64,
+          mimeType: hit.mimeType,
+          usedEngine: opts.engine,
+          fromCache: true,
+        };
       }
     }
     const res = await ttsEngine.synthesize(opts);
     if (useCache && res.audioBase64) {
       cacheManager.saveCachedTtsAudio(
         opts.bookUrl,
-        opts.voiceId || '',
+        voiceKey,
         opts.rate ?? 1,
         opts.text || '',
         res.audioBase64,
+        res.mimeType,
       );
     }
     return { ...res, fromCache: false };

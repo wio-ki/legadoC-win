@@ -21,6 +21,7 @@ import type {
   RssArticle,
   RssSource,
   SearchResultBook,
+  TtsScriptEngine,
   TtsVoiceInfo,
 } from '../../shared/types';
 import type { UpdateStateDto } from '../../shared/ipcApi';
@@ -72,6 +73,7 @@ export const useAppStore = defineStore('app', () => {
   const replaceRules = ref<ReplaceRule[]>([]);
   const highlightRules = ref<HighlightRule[]>([]);
   const httpTts = ref<HttpTTS[]>([]);
+  const ttsScriptEngines = ref<TtsScriptEngine[]>([]);
   const builtinTtsVoices = ref<TtsVoiceInfo[]>([]);
   const rssSources = ref<RssSource[]>([]);
   const rssStars = ref<RssArticle[]>([]);
@@ -176,6 +178,7 @@ export const useAppStore = defineStore('app', () => {
       repList,
       hlList,
       hTts,
+      scriptTts,
       voices,
       rSrc,
       rStar,
@@ -199,6 +202,7 @@ export const useAppStore = defineStore('app', () => {
       window.legado.getReplaceRules(),
       window.legado.getHighlightRules(),
       window.legado.getHttpTts(),
+      window.legado.getTtsScriptEngines(),
       window.legado.getBuiltinTtsVoices(),
       window.legado.getRssSources(),
       window.legado.getRssStars(),
@@ -223,6 +227,7 @@ export const useAppStore = defineStore('app', () => {
     replaceRules.value = repList;
     highlightRules.value = hlList;
     httpTts.value = hTts;
+    ttsScriptEngines.value = scriptTts;
     builtinTtsVoices.value = voices;
     rssSources.value = rSrc;
     rssStars.value = rStar;
@@ -363,6 +368,7 @@ export const useAppStore = defineStore('app', () => {
     replaceRules,
     highlightRules,
     httpTts,
+    ttsScriptEngines,
     builtinTtsVoices,
     rssSources,
     rssStars,

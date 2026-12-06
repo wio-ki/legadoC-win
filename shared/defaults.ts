@@ -92,18 +92,37 @@ export const BUILTIN_GROUPS: BookGroup[] = [
   { groupId: BuiltinGroupIds.IdUngrouped, groupName: '未分组', order: 4, enableRefresh: true, show: true, bookSort: -1 },
 ];
 
+export const DEFAULT_TTS_PREVIEW_TEXT = '前不见古人，后不见来者。念天地之悠悠，独怆然而涕下。';
+
 export const EDGE_TTS_VOICES: TtsVoiceInfo[] = [
   { id: 'zh-CN-XiaoxiaoNeural', name: '晓晓（女 · 温暖自然）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
-  { id: 'zh-CN-YunxiNeural', name: '云希（男 · 阳光少年）', engine: 'edge', gender: 'male', locale: 'zh-CN' },
+  { id: 'zh-CN-YunxiNeural', name: '云希（男 · 阳光叙事）', engine: 'edge', gender: 'male', locale: 'zh-CN' },
   { id: 'zh-CN-YunjianNeural', name: '云健（男 · 沉稳播讲）', engine: 'edge', gender: 'male', locale: 'zh-CN' },
   { id: 'zh-CN-XiaoyiNeural', name: '晓伊（女 · 活泼甜美）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
-  { id: 'zh-CN-YunyangNeural', name: '云扬（男 · 专业大叔）', engine: 'edge', gender: 'male', locale: 'zh-CN' },
+  { id: 'zh-CN-YunyangNeural', name: '云扬（男 · 专业播报）', engine: 'edge', gender: 'male', locale: 'zh-CN' },
   { id: 'zh-CN-YunxiaNeural', name: '云夏（男 · 少年音）', engine: 'edge', gender: 'male', locale: 'zh-CN' },
+  { id: 'zh-CN-XiaohanNeural', name: '晓涵（女 · 高亮温柔）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
+  { id: 'zh-CN-XiaomengNeural', name: '晓梦（女 · 轻柔聊天）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
+  { id: 'zh-CN-XiaomoNeural', name: '晓墨（女 · 多角色温柔）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
+  { id: 'zh-CN-XiaoqiuNeural', name: '晓秋（女 · 成熟知性）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
+  { id: 'zh-CN-XiaorouNeural', name: '晓柔（女 · 清甜柔和）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
+  { id: 'zh-CN-XiaoruiNeural', name: '晓睿（女 · 冷静叙事）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
+  { id: 'zh-CN-XiaoshuangNeural', name: '晓双（女 · 稚嫩清亮）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
+  { id: 'zh-CN-XiaoyanNeural', name: '晓颜（女 · 自然柔和）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
+  { id: 'zh-CN-XiaoyouNeural', name: '晓悠（女 · 活泼童声）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
+  { id: 'zh-CN-XiaozhenNeural', name: '晓甄（女 · 清亮情绪）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
+  { id: 'zh-CN-YunfengNeural', name: '云枫（男 · 清朗叙事）', engine: 'edge', gender: 'male', locale: 'zh-CN' },
+  { id: 'zh-CN-YunhaoNeural', name: '云皓（男 · 活力磁性）', engine: 'edge', gender: 'male', locale: 'zh-CN' },
+  { id: 'zh-CN-YunjieNeural', name: '云杰（男 · 温和少年）', engine: 'edge', gender: 'male', locale: 'zh-CN' },
+  { id: 'zh-CN-YunyeNeural', name: '云野（男 · 沉稳大叔）', engine: 'edge', gender: 'male', locale: 'zh-CN' },
+  { id: 'zh-CN-YunzeNeural', name: '云泽（男 · 纪录片长辈）', engine: 'edge', gender: 'male', locale: 'zh-CN' },
   { id: 'zh-CN-liaoning-XiaobeiNeural', name: '晓北（女 · 东北俏皮）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
   { id: 'zh-CN-shaanxi-XiaoniNeural', name: '晓妮（女 · 陕西韵味）', engine: 'edge', gender: 'female', locale: 'zh-CN' },
   { id: 'zh-TW-HsiaoChenNeural', name: '晓臻（女 · 台湾柔和）', engine: 'edge', gender: 'female', locale: 'zh-TW' },
+  { id: 'zh-TW-HsiaoYuNeural', name: '晓雨（女 · 台湾明亮）', engine: 'edge', gender: 'female', locale: 'zh-TW' },
   { id: 'zh-TW-YunJheNeural', name: '云哲（男 · 台湾磁性）', engine: 'edge', gender: 'male', locale: 'zh-TW' },
-  { id: 'zh-HK-HiuGaaiNeural', name: '晓佳（女 · 粤语）', engine: 'edge', gender: 'female', locale: 'zh-HK' },
+  { id: 'zh-HK-HiuGaaiNeural', name: '晓佳（女 · 粤语女声）', engine: 'edge', gender: 'female', locale: 'zh-HK' },
+  { id: 'zh-HK-WanLungNeural', name: '云龙（男 · 粤语男声）', engine: 'edge', gender: 'male', locale: 'zh-HK' },
   { id: 'en-US-JennyNeural', name: 'Jenny (EN · Female)', engine: 'edge', gender: 'female', locale: 'en-US' },
 ];
 
@@ -367,6 +386,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
   ttsEngine: 'edge',
   ttsVoiceId: 'zh-CN-XiaoxiaoNeural',
+  ttsScriptEngineId: '',
+  ttsStyleId: '',
+  ttsSystemVoiceName: '',
+  ttsFallbackToSystem: false,
   ttsRate: 1.0,
   ttsFollowSystemRate: false,
   ttsVolume: 1.0,

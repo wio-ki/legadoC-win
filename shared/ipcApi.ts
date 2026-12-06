@@ -30,6 +30,9 @@ import type {
   SearchResultBook,
   StoryboardSegment,
   TtsEngineKind,
+  TtsScriptEngine,
+  TtsScriptOption,
+  TtsScriptVoice,
   TtsVoiceInfo,
 } from './types';
 
@@ -244,10 +247,30 @@ export interface LegadoApi {
   getHttpTts(): Promise<HttpTTS[]>;
   saveHttpTts(items: HttpTTS[]): Promise<HttpTTS[]>;
   deleteHttpTts(id: number): Promise<HttpTTS[]>;
+  getTtsScriptEngines(): Promise<TtsScriptEngine[]>;
+  saveTtsScriptEngine(engine: TtsScriptEngine): Promise<TtsScriptEngine[]>;
+  deleteTtsScriptEngine(id: string): Promise<TtsScriptEngine[]>;
+  importTtsScriptText(text: string): Promise<{ kind: 'script' | 'http'; count: number; engines?: TtsScriptEngine[]; httpTts?: HttpTTS[] }>;
+  restoreBuiltinTtsScripts(): Promise<TtsScriptEngine[]>;
+  getTtsScriptOptions(engineId: string): Promise<TtsScriptOption[]>;
+  fetchTtsScriptVoices(engineId: string, forceRefresh?: boolean): Promise<TtsScriptVoice[]>;
   getTtsVoiceBindings(bookUrl?: string): Promise<BookTtsVoiceBinding[]>;
   saveTtsVoiceBinding(binding: BookTtsVoiceBinding): Promise<BookTtsVoiceBinding[]>;
   deleteTtsVoiceBinding(id: string): Promise<BookTtsVoiceBinding[]>;
-  synthesizeTts(opts: { bookUrl?: string; text: string; engine: TtsEngineKind; voiceId: string; rate?: number; httpTtsId?: number }): Promise<{ audioBase64: string; mimeType: string; usedEngine: TtsEngineKind; fromCache?: boolean }>;
+  synthesizeTts(opts: {
+    bookUrl?: string;
+    text: string;
+    engine: TtsEngineKind;
+    voiceId: string;
+    rate?: number;
+    pitch?: number;
+    volume?: number;
+    httpTtsId?: number;
+    scriptEngineId?: string;
+    styleId?: string;
+    emotion?: string;
+    skipCache?: boolean;
+  }): Promise<{ audioBase64: string; mimeType: string; usedEngine: TtsEngineKind; fromCache?: boolean }>;
   resolveVoiceForSegment(bookUrl: string, segment: StoryboardSegment, fallbackEngine: TtsEngineKind, fallbackVoiceId: string): Promise<{ engine: TtsEngineKind; voiceId: string; rate?: number }>;
 
   // Cache Manager

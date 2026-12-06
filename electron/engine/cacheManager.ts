@@ -33,32 +33,55 @@ export class CacheManagerService {
     fs.mkdirSync(this.ttsCacheDir, { recursive: true });
   }
 
-  private ttsKeyPath(bookUrl: string, voiceId: string, rate: number, text: string): string {
+  private ttsKeyBase(bookUrl: string, voiceKey: string, rate: number, text: string): string {
     const bookHash = crypto.createHash('md5').update(bookUrl || 'global').digest('hex').slice(0, 12);
     const keyHash = crypto
       .createHash('sha1')
-      .update(`${voiceId}|${rate.toFixed(2)}|${text}`)
+      .update(`${voiceKey}|${rate.toFixed(2)}|${text}`)
       .digest('hex')
       .slice(0, 20);
     const dir = path.join(this.ttsCacheDir, bookHash);
     fs.mkdirSync(dir, { recursive: true });
-    return path.join(dir, `${keyHash}.mp3`);
+    return path.join(dir, keyHash);
   }
 
-  getCachedTtsAudio(bookUrl: string, voiceId: string, rate: number, text: string): string | null {
-    const p = this.ttsKeyPath(bookUrl, voiceId, rate, text);
-    if (!fs.existsSync(p)) return null;
-    try {
-      return fs.readFileSync(p).toString('base64');
-    } catch {
-      return null;
+  getCachedTtsAudio(
+    bookUrl: string,
+    voiceKey: string,
+    rate: number,
+    text: string,
+  ): { base64: string; mimeType: string } | null {
+    const base = this.ttsKeyBase(bookUrl, voiceKey, rate, text);
+    const candidates: Array<{ ext: string; mime: string }> = [
+      { ext: '.mp3', mime: 'audio/mpeg' },
+      { ext: '.wav', mime: 'audio/wav' },
+      { ext: '.ogg', mime: 'audio/ogg' },
+    ];
+    for (const c of candidates) {
+      const p = `${base}${c.ext}`;
+      if (fs.existsSync(p)) {
+        try {
+          return { base64: fs.readFileSync(p).toString('base64'), mimeType: c.mime };
+        } catch {
+          return null;
+        }
+      }
     }
+    return null;
   }
 
-  saveCachedTtsAudio(bookUrl: string, voiceId: string, rate: number, text: string, base64: string) {
-    const p = this.ttsKeyPath(bookUrl, voiceId, rate, text);
+  saveCachedTtsAudio(
+    bookUrl: string,
+    voiceKey: string,
+    rate: number,
+    text: string,
+    base64: string,
+    mimeType = 'audio/mpeg',
+  ) {
+    const base = this.ttsKeyBase(bookUrl, voiceKey, rate, text);
+    const ext = mimeType.includes('wav') ? '.wav' : mimeType.includes('ogg') ? '.ogg' : '.mp3';
     try {
-      fs.writeFileSync(p, Buffer.from(base64, 'base64'));
+      fs.writeFileSync(`${base}${ext}`, Buffer.from(base64, 'base64'));
     } catch {
       // ignore disk error
     }
@@ -78,6 +101,8 @@ export class CacheManagerService {
     let segmentsCached = 0;
     let failed = 0;
 
+    const activeEngine = settings.ttsEngine === 'system' ? 'edge' : settings.ttsEngine;
+    const voiceKey = `${activeEngine}|${settings.ttsScriptEngineId || settings.ttsHttpId || ''}|${settings.ttsVoiceId}|${settings.ttsStyleId || ''}`;
     const hi = Math.min(chapters.length - 1, endIndex);
     for (let i = Math.max(0, startIndex); i <= hi; i++) {
       try {
@@ -85,19 +110,21 @@ export class CacheManagerService {
         for (const p of res.paragraphs) {
           const text = p.text.trim();
           if (!text) continue;
-          const hit = this.getCachedTtsAudio(bookUrl, settings.ttsVoiceId, settings.ttsRate, text);
+          const hit = this.getCachedTtsAudio(bookUrl, voiceKey, settings.ttsRate, text);
           if (hit) {
             segmentsCached++;
             continue;
           }
           const synth = await this.ttsEngine.synthesize({
             text,
-            engine: settings.ttsEngine === 'system' ? 'edge' : settings.ttsEngine,
+            engine: activeEngine,
             voiceId: settings.ttsVoiceId,
             rate: settings.ttsRate,
             httpTtsId: settings.ttsHttpId,
+            scriptEngineId: settings.ttsScriptEngineId,
+            styleId: settings.ttsStyleId,
           });
-          this.saveCachedTtsAudio(bookUrl, settings.ttsVoiceId, settings.ttsRate, text, synth.audioBase64);
+          this.saveCachedTtsAudio(bookUrl, voiceKey, settings.ttsRate, text, synth.audioBase64, synth.mimeType);
           segmentsCached++;
         }
         chaptersDone++;
