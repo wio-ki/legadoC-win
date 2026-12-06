@@ -65,6 +65,15 @@ const allItems = computed<PaletteItem[]>(() => {
       action: () => store.openAiCenter(),
     },
     {
+      id: 'act_fullscreen',
+      title: store.isFullscreen ? '退出沉浸全屏模式 (F11)' : '进入沉浸全屏模式 (F11)',
+      subtitle: '隐藏上方窗口标题栏，纯享满屏无边阅读体验',
+      tag: '窗口',
+      action: () => {
+        void store.toggleFullscreen();
+      },
+    },
+    {
       id: 'act_mini',
       title: store.miniMode ? '退出摸鱼迷你置顶浮窗' : '进入摸鱼迷你置顶浮窗',
       subtitle: '窄幅半透明置顶小窗，办公摸鱼神器',

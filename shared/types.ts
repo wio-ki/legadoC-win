@@ -784,6 +784,10 @@ export interface AppSettings {
   reviewBubbleInvert: boolean; // 暗色背景评论气泡反色（对齐阅读C）
   autoDownloadReviews: boolean;
   showHeaderFooter: boolean;
+  showHeaderFooterDivider?: boolean;
+  textFullJustify?: boolean;
+  titleMode?: 'left' | 'center' | 'hidden';
+  hideTitleBarOnMaximize?: boolean;
   keepScreenOn: boolean;
   customFonts: Array<{ name: string; filePath: string }>;
 

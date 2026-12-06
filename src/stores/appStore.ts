@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import type {
   AiChatSession,
   AiCreationProviderConfig,
@@ -59,6 +59,8 @@ export const useAppStore = defineStore('app', () => {
   const activeBookInfo = ref<Book | SearchResultBook | null>(null);
   const shelfMultiSelect = ref(false);
   const miniMode = ref(false);
+  const isFullscreen = ref(false);
+  const isMaximized = ref(false);
   const commandPaletteOpen = ref(false);
   const searchInitialQuery = ref('');
   const aiInitialPrefill = ref('');
@@ -109,6 +111,23 @@ export const useAppStore = defineStore('app', () => {
     if (settings.value.themeMode === 'light') return 'light';
     return systemDark.value ? 'dark' : 'light';
   });
+
+  // 全屏模式下始终隐藏上方标题栏；阅读页最大化且开启选项时也自动隐藏顶栏（鼠标移至屏幕上边缘浮现）
+  const titleBarAutoHide = computed(
+    () =>
+      isFullscreen.value ||
+      (subPage.value === 'reader' &&
+        isMaximized.value &&
+        settings.value.hideTitleBarOnMaximize !== false),
+  );
+
+  watch(
+    titleBarAutoHide,
+    (hidden) => {
+      document.documentElement.style.setProperty('--lc-titlebar-h', hidden ? '0px' : '40px');
+    },
+    { immediate: true },
+  );
 
   const activeBook = computed(() =>
     activeBookUrl.value ? books.value.find((b) => b.bookUrl === activeBookUrl.value) || null : null,
@@ -258,6 +277,24 @@ export const useAppStore = defineStore('app', () => {
       updateState.value = next;
     });
 
+    const syncWindowState = async () => {
+      try {
+        const ws = await window.legado.getWindowState();
+        isFullscreen.value = Boolean(ws.isFullscreen);
+        isMaximized.value = Boolean(ws.isMaximized);
+      } catch {
+        // ignore
+      }
+    };
+    await syncWindowState();
+    window.legado.onWindowStateChange((ws) => {
+      isFullscreen.value = Boolean(ws.isFullscreen);
+      isMaximized.value = Boolean(ws.isMaximized);
+    });
+    window.addEventListener('resize', () => {
+      void syncWindowState();
+    });
+
     applyThemeToDom();
     registerCustomFonts();
     ready.value = true;
@@ -279,6 +316,10 @@ export const useAppStore = defineStore('app', () => {
   async function toggleMiniMode(force?: boolean) {
     const next = force !== undefined ? force : !miniMode.value;
     miniMode.value = await window.legado.setMiniMode(next);
+  }
+
+  async function toggleFullscreen(force?: boolean) {
+    isFullscreen.value = await window.legado.windowToggleFullscreen(force);
   }
 
   async function saveSettings(patch: Partial<AppSettings>) {
@@ -365,8 +406,12 @@ export const useAppStore = defineStore('app', () => {
     activeBook,
     shelfMultiSelect,
     miniMode,
+    isFullscreen,
+    isMaximized,
+    titleBarAutoHide,
     commandPaletteOpen,
     toggleMiniMode,
+    toggleFullscreen,
     searchInitialQuery,
     aiInitialPrefill,
     aiInitialContext,

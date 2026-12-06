@@ -395,7 +395,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .immersive-audio {
   position: fixed;
-  inset: 40px 0 0 0;
+  inset: var(--lc-titlebar-h, 40px) 0 0 0;
   z-index: 75;
   display: flex;
   flex-direction: column;

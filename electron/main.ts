@@ -76,6 +76,14 @@ let updater: AppUpdaterService;
 let savedNormalBounds: Electron.Rectangle | null = null;
 let isMiniMode = false;
 
+function broadcastWindowState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('win:state-changed', {
+    isFullscreen: mainWindow.isFullScreen(),
+    isMaximized: mainWindow.isMaximized(),
+  });
+}
+
 function getIconPath(): string {
   const candidates = [
     path.join(__dirname, '../build/icon.ico'),
@@ -178,7 +186,14 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
+    broadcastWindowState();
   });
+
+  mainWindow.on('enter-full-screen', broadcastWindowState);
+  mainWindow.on('leave-full-screen', broadcastWindowState);
+  mainWindow.on('maximize', broadcastWindowState);
+  mainWindow.on('unmaximize', broadcastWindowState);
+  mainWindow.on('resized', broadcastWindowState);
 
   mainWindow.on('close', (ev) => {
     if (!isQuitting && store.getSettings().minimizeToTray) {
@@ -208,13 +223,32 @@ function registerIpcHandlers() {
   ipcMain.handle('win:minimize', () => mainWindow?.minimize());
   ipcMain.handle('win:maximize', () => {
     if (!mainWindow) return false;
+    if (mainWindow.isFullScreen()) {
+      mainWindow.setFullScreen(false);
+      broadcastWindowState();
+      return false;
+    }
     if (mainWindow.isMaximized()) {
       mainWindow.unmaximize();
+      broadcastWindowState();
       return false;
     }
     mainWindow.maximize();
+    broadcastWindowState();
     return true;
   });
+  ipcMain.handle('win:fullscreen', (_e, force?: boolean) => {
+    if (!mainWindow) return false;
+    const next = typeof force === 'boolean' ? force : !mainWindow.isFullScreen();
+    mainWindow.setFullScreen(next);
+    broadcastWindowState();
+    setTimeout(broadcastWindowState, 80);
+    return mainWindow.isFullScreen();
+  });
+  ipcMain.handle('win:state', () => ({
+    isFullscreen: Boolean(mainWindow?.isFullScreen()),
+    isMaximized: Boolean(mainWindow?.isMaximized()),
+  }));
   ipcMain.handle('win:close', () => {
     if (store.getSettings().minimizeToTray) {
       mainWindow?.hide();

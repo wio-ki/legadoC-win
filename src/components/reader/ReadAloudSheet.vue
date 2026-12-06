@@ -263,7 +263,7 @@ function adjustRate(delta: number) {
 <style scoped>
 .sheet-backdrop {
   position: fixed;
-  inset: 40px 0 0 0;
+  inset: var(--lc-titlebar-h, 40px) 0 0 0;
   z-index: 65;
   display: flex;
   flex-direction: column;

@@ -138,10 +138,18 @@ export interface JsExecutionOutcomeDto {
   updatedLoginInfo?: Record<string, string>;
 }
 
+export interface WindowStateDto {
+  isFullscreen: boolean;
+  isMaximized: boolean;
+}
+
 export interface LegadoApi {
   // Window & App
   windowMinimize(): Promise<void>;
   windowMaximize(): Promise<boolean>;
+  windowToggleFullscreen(force?: boolean): Promise<boolean>;
+  getWindowState(): Promise<WindowStateDto>;
+  onWindowStateChange(cb: (state: WindowStateDto) => void): () => void;
   windowClose(): Promise<void>;
   windowHide(): Promise<void>;
   setAlwaysOnTop(flag: boolean): Promise<void>;

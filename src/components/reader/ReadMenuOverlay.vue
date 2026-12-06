@@ -38,6 +38,15 @@
 
           <button
             class="rm-icon-btn"
+            :title="store.isFullscreen ? '退出沉浸全屏 (F11)' : '沉浸全屏阅读 (F11)'"
+            @click="store.toggleFullscreen()"
+          >
+            <Shrink v-if="store.isFullscreen" :size="18" />
+            <Expand v-else :size="18" />
+          </button>
+
+          <button
+            class="rm-icon-btn"
             title="更多菜单"
             @click.stop="moreMenuOpen = !moreMenuOpen"
           >
@@ -267,6 +276,7 @@ import {
   ArrowLeftRight,
   Check,
   Download,
+  Expand,
   FastForward,
   Headphones,
   List,
@@ -276,6 +286,7 @@ import {
   Replace,
   Search,
   Settings,
+  Shrink,
   Square,
   Sun,
   SunMedium,
@@ -368,7 +379,7 @@ function onBrightnessInput(ev: Event) {
 <style scoped>
 .read-menu-overlay {
   position: fixed;
-  inset: 40px 0 0 0;
+  inset: var(--lc-titlebar-h, 40px) 0 0 0;
   z-index: 60;
   display: flex;
   flex-direction: column;

@@ -336,11 +336,48 @@
             </div>
 
             <div class="ss-row">
+              <span class="ss-label">章节标题</span>
+              <div class="ss-seg">
+                <button
+                  v-for="tm in [
+                    { id: 'left', label: '居左' },
+                    { id: 'center', label: '居中' },
+                    { id: 'hidden', label: '隐藏' },
+                  ]"
+                  :key="tm.id"
+                  class="ss-seg-btn"
+                  :class="{ active: (store.settings.titleMode || 'left') === tm.id }"
+                  @click="save({ titleMode: tm.id as 'left' | 'center' | 'hidden' })"
+                >
+                  {{ tm.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="ss-row">
+              <span class="ss-label">正文两端对齐</span>
+              <input
+                type="checkbox"
+                :checked="store.settings.textFullJustify !== false"
+                @change="save({ textFullJustify: ($event.target as HTMLInputElement).checked })"
+              />
+            </div>
+
+            <div class="ss-row">
               <span class="ss-label">显示页眉页脚</span>
               <input
                 type="checkbox"
                 :checked="store.settings.showHeaderFooter"
                 @change="save({ showHeaderFooter: ($event.target as HTMLInputElement).checked })"
+              />
+            </div>
+
+            <div v-if="store.settings.showHeaderFooter" class="ss-row">
+              <span class="ss-label">页眉页脚分隔线</span>
+              <input
+                type="checkbox"
+                :checked="Boolean(store.settings.showHeaderFooterDivider)"
+                @change="save({ showHeaderFooterDivider: ($event.target as HTMLInputElement).checked })"
               />
             </div>
 
@@ -591,7 +628,7 @@ function resetToDefault() {
 <style scoped>
 .sheet-backdrop {
   position: fixed;
-  inset: 40px 0 0 0;
+  inset: var(--lc-titlebar-h, 40px) 0 0 0;
   z-index: 65;
   display: flex;
   flex-direction: column;

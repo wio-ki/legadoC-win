@@ -86,6 +86,9 @@ function onGlobalKeyDown(ev: KeyboardEvent) {
   if ((ev.ctrlKey || ev.metaKey) && (ev.key === 'k' || ev.key === 'K')) {
     ev.preventDefault();
     store.commandPaletteOpen = !store.commandPaletteOpen;
+  } else if (ev.key === 'F11') {
+    ev.preventDefault();
+    void store.toggleFullscreen();
   }
 }
 
@@ -147,7 +150,7 @@ onBeforeUnmount(() => {
 
 .toast-stack {
   position: fixed;
-  top: 52px;
+  top: calc(var(--lc-titlebar-h, 40px) + 12px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 120;

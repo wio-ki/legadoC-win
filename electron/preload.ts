@@ -4,12 +4,20 @@ import type {
   LegadoApi,
   SourceShowBrowserEvent,
   UpdateStateDto,
+  WindowStateDto,
 } from '../shared/ipcApi';
 
 const api: LegadoApi = {
   // Window & App
   windowMinimize: () => ipcRenderer.invoke('win:minimize'),
   windowMaximize: () => ipcRenderer.invoke('win:maximize'),
+  windowToggleFullscreen: (force) => ipcRenderer.invoke('win:fullscreen', force),
+  getWindowState: () => ipcRenderer.invoke('win:state'),
+  onWindowStateChange: (cb) => {
+    const listener = (_ev: Electron.IpcRendererEvent, data: WindowStateDto) => cb(data);
+    ipcRenderer.on('win:state-changed', listener);
+    return () => ipcRenderer.removeListener('win:state-changed', listener);
+  },
   windowClose: () => ipcRenderer.invoke('win:close'),
   windowHide: () => ipcRenderer.invoke('win:hide'),
   setAlwaysOnTop: (flag) => ipcRenderer.invoke('win:always-on-top', flag),

@@ -373,6 +373,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reviewBubbleInvert: true,
   autoDownloadReviews: false,
   showHeaderFooter: true,
+  showHeaderFooterDivider: false,
+  textFullJustify: true,
+  titleMode: 'left',
+  hideTitleBarOnMaximize: true,
   keepScreenOn: true,
   customFonts: [],
 

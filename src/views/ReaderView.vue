@@ -42,7 +42,11 @@
     />
 
     <!-- 顶部页眉（章节标题 + 实时时间，对齐 docs/5.png） -->
-    <header v-if="store.settings.showHeaderFooter" class="rd-page-header">
+    <header
+      v-if="store.settings.showHeaderFooter"
+      class="rd-page-header"
+      :class="{ 'has-divider': store.settings.showHeaderFooterDivider }"
+    >
       <span class="ph-left">{{ currentChapter?.title || book?.name }}</span>
       <span class="ph-right">{{ clockText }}</span>
     </header>
@@ -92,7 +96,13 @@
         @mouseup="onTextSelection"
       >
         <article ref="articleRef" class="rd-article" :style="articleStyle">
-          <h1 v-if="!isMangaMode" class="rd-title">{{ displayTitle }}</h1>
+          <h1
+            v-if="!isMangaMode && store.settings.titleMode !== 'hidden'"
+            class="rd-title"
+            :class="{ 'is-centered': store.settings.titleMode === 'center' }"
+          >
+            {{ displayTitle }}
+          </h1>
 
           <div v-if="loadingChapter" class="rd-loading">正在加载章节正文...</div>
           <div v-else-if="loadError" class="rd-error">
@@ -131,7 +141,7 @@
                       :src="img.src"
                       class="rd-rich-img"
                       :alt="img.alt || ''"
-                      @load="recalcPagination"
+                      @load="() => recalcPagination()"
                     />
                   </div>
                   <img
@@ -141,7 +151,7 @@
                     :class="{ 'manga-img': isMangaMode }"
                     :loading="isMangaMode ? 'lazy' : 'eager'"
                     :alt="img.alt || ''"
-                    @load="recalcPagination"
+                    @load="() => recalcPagination()"
                     @click.stop="onContentImageClick(img)"
                   />
                 </template>
@@ -234,7 +244,13 @@
         />
         <div class="rd-viewport mode-paged" :class="{ 'mode-double': isDoublePage }">
           <article class="rd-article" :style="curtainArticleStyle">
-            <h1 class="rd-title">{{ curtainDisplayTitle }}</h1>
+            <h1
+              v-if="store.settings.titleMode !== 'hidden'"
+              class="rd-title"
+              :class="{ 'is-centered': store.settings.titleMode === 'center' }"
+            >
+              {{ curtainDisplayTitle }}
+            </h1>
             <div
               v-for="p in curtainParagraphs"
               :key="`curt_${p.index}`"
@@ -275,7 +291,11 @@
     </div>
 
     <!-- 底部页脚（书名 + 页码/总页数 + 阅读进度%，对齐 docs/5.png & docs/8.png） -->
-    <footer v-if="store.settings.showHeaderFooter" class="rd-page-footer">
+    <footer
+      v-if="store.settings.showHeaderFooter"
+      class="rd-page-footer"
+      :class="{ 'has-divider': store.settings.showHeaderFooterDivider }"
+    >
       <span class="pf-left">{{ book?.name }}</span>
       <span class="pf-right">
         <template v-if="!isScrollPageMode">
@@ -745,6 +765,7 @@ const stageRef = ref<HTMLElement | null>(null);
 const scrollRef = ref<HTMLElement | null>(null);
 const articleRef = ref<HTMLElement | null>(null);
 const viewportW = ref(960);
+const viewportH = ref(600);
 const instantPageTurn = ref(false);
 const chapters = ref<BookChapter[]>([]);
 const cachedChapterIndices = ref<number[]>([]);
@@ -1026,6 +1047,7 @@ const paraStyle = computed(() => {
   const indent = s.paragraphIndentCount ?? (s.paragraphIndent ? 2 : 0);
   const st: Record<string, string> = {
     textIndent: indent > 0 ? `${indent}em` : '0',
+    textAlign: s.textFullJustify !== false ? 'justify' : 'left',
   };
   if (s.textUnderline === 'solid') st.textDecoration = 'underline solid';
   else if (s.textUnderline === 'dashed') st.textDecoration = 'underline dashed';
@@ -1302,10 +1324,61 @@ const tts = useTtsPlayer({
 });
 
 // ==================== Pagination & Navigation ====================
-function recalcPagination() {
-  const measure = () => {
+function locatePageForParagraph(paraIdx: number): number {
+  if (isScrollPageMode.value || !articleRef.value || paraIdx <= 0) return 0;
+  const el = paraRefs.get(paraIdx);
+  if (!el) return 0;
+  const artLeft = articleRef.value.getBoundingClientRect().left;
+  const boxW = Math.max(320, viewportW.value);
+  const relLeft = el.getBoundingClientRect().left - artLeft;
+  return Math.max(0, Math.min(totalPages.value - 1, Math.floor((relLeft + 8) / boxW)));
+}
+
+let posSaveTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleSaveChapterPos(immediate = false) {
+  if (posSaveTimer) {
+    clearTimeout(posSaveTimer);
+    posSaveTimer = null;
+  }
+  const persist = () => {
+    if (!book.value || isVideoMode.value || loadingChapter.value) return;
+    const pos = isScrollPageMode.value
+      ? Math.max(0, Math.round(scrollRef.value?.scrollTop || 0))
+      : firstParagraphOnCurrentPage();
+    if (book.value.durChapterIndex === chapterIndex.value && book.value.durChapterPos === pos) {
+      return;
+    }
+    const now = Date.now();
+    // 同步更新 Pinia 内存状态，确保退出阅读器后立即重新打开也能精准恢复页码
+    const inStore = store.books.find((b) => b.bookUrl === book.value?.bookUrl);
+    if (inStore) {
+      inStore.durChapterIndex = chapterIndex.value;
+      inStore.durChapterPos = pos;
+      inStore.durChapterTime = now;
+    }
+    void window.legado.saveBook({
+      ...book.value,
+      durChapterIndex: chapterIndex.value,
+      durChapterPos: pos,
+      durChapterTime: now,
+    });
+  };
+  if (immediate) persist();
+  else posSaveTimer = setTimeout(persist, 400);
+}
+
+let pendingNavTarget: { anchorParagraph?: number; landAtEnd?: boolean } | null = null;
+
+function recalcPagination(opts?: { anchorParagraph?: number; landAtEnd?: boolean }) {
+  if (opts && (opts.landAtEnd || typeof opts.anchorParagraph === 'number')) {
+    pendingNavTarget = opts;
+  }
+  const measure = (consumeTarget: boolean) => {
     if (scrollRef.value && scrollRef.value.clientWidth > 0) {
       viewportW.value = scrollRef.value.clientWidth;
+    }
+    if (scrollRef.value && scrollRef.value.clientHeight > 0) {
+      viewportH.value = scrollRef.value.clientHeight;
     }
     if (isScrollPageMode.value || !scrollRef.value || !articleRef.value || loadingChapter.value) {
       totalPages.value = 1;
@@ -1315,11 +1388,19 @@ function recalcPagination() {
     const pageBoxW = Math.max(320, viewportW.value);
     const totalW = articleRef.value.scrollWidth;
     totalPages.value = Math.max(1, Math.ceil((totalW - 8) / pageBoxW));
-    if (currentPage.value >= totalPages.value) currentPage.value = totalPages.value - 1;
+    const target = pendingNavTarget;
+    if (target?.landAtEnd) {
+      currentPage.value = Math.max(0, totalPages.value - 1);
+    } else if (typeof target?.anchorParagraph === 'number' && target.anchorParagraph > 0) {
+      currentPage.value = locatePageForParagraph(target.anchorParagraph);
+    } else if (currentPage.value >= totalPages.value) {
+      currentPage.value = totalPages.value - 1;
+    }
+    if (consumeTarget) pendingNavTarget = null;
   };
   nextTick(() => {
-    measure();
-    requestAnimationFrame(measure);
+    measure(false);
+    requestAnimationFrame(() => measure(true));
   });
 }
 
@@ -1337,12 +1418,25 @@ watch(
     store.settings.readerPaddingBottom,
     store.settings.pageWidth,
     store.settings.chineseConverter,
+    store.settings.showHeaderFooter,
+    store.settings.showHeaderFooterDivider,
+    store.settings.textFullJustify,
+    store.settings.titleMode,
+    store.titleBarAutoHide,
     viewportW.value,
+    viewportH.value,
     loadingChapter.value,
     paragraphs.value.length,
   ],
-  () => recalcPagination(),
+  () => {
+    const anchor = !loadingChapter.value && currentPage.value > 0 ? firstParagraphOnCurrentPage() : undefined;
+    recalcPagination(anchor ? { anchorParagraph: anchor } : undefined);
+  },
 );
+
+watch(currentPage, () => {
+  if (!loadingChapter.value) scheduleSaveChapterPos(false);
+});
 
 async function preloadNextChapter(nextIdx: number) {
   if (!book.value || nextIdx >= chapters.value.length) {
@@ -1379,8 +1473,8 @@ async function turnPage(delta: number, instant = false) {
     currentPage.value = next;
   } else if (next >= totalPages.value && chapterIndex.value < chapters.value.length - 1) {
     const nextIdx = chapterIndex.value + 1;
-    // 若已预载下一章且无缝瞬切，直接切换避免闪烁
-    if (instant && nextChapterPreload.value?.index === nextIdx && book.value) {
+    // 对齐 Android ReadBook：无论自动翻页还是手动翻页，已预载下一章直接无缝瞬切
+    if (nextChapterPreload.value?.index === nextIdx && book.value) {
       const pre = nextChapterPreload.value;
       chapterIndex.value = nextIdx;
       currentPage.value = 0;
@@ -1394,6 +1488,7 @@ async function turnPage(delta: number, instant = false) {
         .saveBook({
           ...book.value,
           durChapterIndex: nextIdx,
+          durChapterPos: 0,
           durChapterTitle: ch?.title || '',
           durChapterTime: Date.now(),
           totalChapterNum: chapters.value.length,
@@ -1404,16 +1499,22 @@ async function turnPage(delta: number, instant = false) {
     await loadChapter(nextIdx);
     currentPage.value = 0;
   } else if (next < 0 && chapterIndex.value > 0) {
-    await loadChapter(chapterIndex.value - 1);
-    nextTick(() => {
-      recalcPagination();
-      currentPage.value = Math.max(0, totalPages.value - 1);
-    });
+    await loadChapter(chapterIndex.value - 1, false, { landAtEnd: true });
   }
 }
 
 let wheelCooldown = 0;
 function onViewportWheel(ev: WheelEvent) {
+  // Ctrl + 鼠标滚轮快捷缩放正文字号（对齐桌面端阅读习惯）
+  if (ev.ctrlKey || ev.metaKey) {
+    ev.preventDefault();
+    const delta = ev.deltaY < 0 ? 1 : -1;
+    const nextSize = Math.max(10, Math.min(50, store.settings.fontSize + delta));
+    if (nextSize !== store.settings.fontSize) {
+      void store.saveSettings({ fontSize: nextSize });
+    }
+    return;
+  }
   autoRead.notifyUserScroll();
   if (!isScrollPageMode.value && store.settings.mouseWheelPage) {
     ev.preventDefault();
@@ -1470,11 +1571,18 @@ async function initReader() {
   pendingReviews.value = await window.legado.getPendingReviews(book.value.bookUrl);
   bookBindings.value = await window.legado.getTtsVoiceBindings(book.value.bookUrl);
   if (chapters.value.length > 0) {
-    await loadChapter(Math.min(chapterIndex.value, chapters.value.length - 1));
+    const savedPos = book.value.durChapterPos || 0;
+    await loadChapter(Math.min(chapterIndex.value, chapters.value.length - 1), false, {
+      restorePos: savedPos > 0 ? savedPos : undefined,
+    });
   }
 }
 
-async function loadChapter(idx: number, force = false) {
+async function loadChapter(
+  idx: number,
+  force = false,
+  navOpts?: { restorePos?: number; landAtEnd?: boolean },
+) {
   if (!book.value || idx < 0 || idx >= chapters.value.length) return;
   chapterIndex.value = idx;
   currentPage.value = 0;
@@ -1490,11 +1598,23 @@ async function loadChapter(idx: number, force = false) {
       await store.reloadBooks();
     }
     illustrations.value = await window.legado.getIllustrations(book.value.bookUrl, idx);
-    if (scrollRef.value) scrollRef.value.scrollTop = 0;
+    if (scrollRef.value) {
+      scrollRef.value.scrollTop = isScrollPageMode.value && navOpts?.restorePos ? navOpts.restorePos : 0;
+    }
     nextChapterPreload.value = null;
     // Set loadingChapter = false BEFORE measuring pagination so paragraphs are mounted in DOM!
     loadingChapter.value = false;
-    recalcPagination();
+    const restorePara =
+      !isScrollPageMode.value &&
+      typeof navOpts?.restorePos === 'number' &&
+      navOpts.restorePos > 0 &&
+      navOpts.restorePos < res.paragraphs.length
+        ? navOpts.restorePos
+        : undefined;
+    recalcPagination({
+      anchorParagraph: restorePara,
+      landAtEnd: navOpts?.landAtEnd,
+    });
     if (!res.videoUrl && book.value.mediaType !== 3) {
       void preloadNextChapter(idx + 1);
     }
@@ -1505,6 +1625,7 @@ async function loadChapter(idx: number, force = false) {
     await window.legado.saveBook({
       ...latestBook,
       durChapterIndex: idx,
+      durChapterPos: navOpts?.restorePos ?? 0,
       durChapterTitle: ch?.title || '',
       durChapterTime: Date.now(),
       totalChapterNum: chapters.value.length,
@@ -2393,6 +2514,7 @@ async function pullProgressCloud() {
 }
 
 function exitReader() {
+  scheduleSaveChapterPos(true);
   autoRead.stop();
   tts.stop();
   store.closeSubPage();
@@ -2417,22 +2539,52 @@ function onKeyDown(ev: KeyboardEvent) {
   }
   if (ev.key === 'Escape') {
     if (activeSheet.value) activeSheet.value = null;
+    else if (store.isFullscreen) void store.toggleFullscreen(false);
     else exitReader();
   } else if (ev.key === ' ') {
     ev.preventDefault();
     if (tts.playing.value) tts.togglePause();
     else if (autoRead.active.value) autoRead.togglePause();
     else void turnPage(1);
-  } else if (ev.key === 'ArrowRight' || ev.key === 'PageDown') {
+  } else if (
+    ev.key === 'ArrowRight' ||
+    ev.key === 'PageDown' ||
+    (!isScrollPageMode.value && ev.key === 'ArrowDown')
+  ) {
     ev.preventDefault();
     void turnPage(1);
-  } else if (ev.key === 'ArrowLeft' || ev.key === 'PageUp') {
+  } else if (
+    ev.key === 'ArrowLeft' ||
+    ev.key === 'PageUp' ||
+    (!isScrollPageMode.value && ev.key === 'ArrowUp')
+  ) {
     ev.preventDefault();
     void turnPage(-1);
+  } else if ((ev.ctrlKey || ev.metaKey) && (ev.key === '=' || ev.key === '+')) {
+    ev.preventDefault();
+    const next = Math.min(50, store.settings.fontSize + 1);
+    void store.saveSettings({ fontSize: next });
+    store.toast(`字号 ${next}px`);
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.key === '-') {
+    ev.preventDefault();
+    const next = Math.max(10, store.settings.fontSize - 1);
+    void store.saveSettings({ fontSize: next });
+    store.toast(`字号 ${next}px`);
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.key === '0') {
+    ev.preventDefault();
+    void store.saveSettings({ fontSize: 19 });
+    store.toast('已恢复默认字号 19px');
   } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key === 't' || ev.key === 'T')) {
     openTocSheet('toc');
   } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key === 'r' || ev.key === 'R')) {
     onToggleAutoRead();
+  } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key === 'd' || ev.key === 'D')) {
+    const nextDouble = !store.settings.doublePageHorizontal;
+    void store.saveSettings({
+      doublePageHorizontal: nextDouble,
+      pageMode: store.settings.pageAnim === 'scroll' ? 'scroll' : nextDouble ? 'double' : 'paged',
+    });
+    store.toast(nextDouble ? '已切换双页排版' : '已切换单页排版');
   } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
     ev.preventDefault();
     activeSheet.value = 'find';
@@ -2445,23 +2597,35 @@ let clockTimer: ReturnType<typeof setInterval> | null = null;
 let offAiChunk: (() => void) | null = null;
 let resizeObs: ResizeObserver | null = null;
 
+function onWindowResize() {
+  const anchor = !loadingChapter.value && currentPage.value > 0 ? firstParagraphOnCurrentPage() : undefined;
+  recalcPagination(anchor ? { anchorParagraph: anchor } : undefined);
+}
+
 onMounted(() => {
   updateClock();
   clockTimer = setInterval(updateClock, 15000);
   if (scrollRef.value) {
     viewportW.value = scrollRef.value.clientWidth || window.innerWidth;
+    viewportH.value = scrollRef.value.clientHeight || window.innerHeight;
     resizeObs = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (w && w > 0) {
-        viewportW.value = Math.round(w);
-        recalcPagination();
+      const rect = entries[0]?.contentRect;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const nextW = Math.round(rect.width);
+        const nextH = Math.round(rect.height);
+        if (nextW !== viewportW.value || nextH !== viewportH.value) {
+          const anchor = !loadingChapter.value && currentPage.value > 0 ? firstParagraphOnCurrentPage() : undefined;
+          viewportW.value = nextW;
+          viewportH.value = nextH;
+          recalcPagination(anchor ? { anchorParagraph: anchor } : undefined);
+        }
       }
     });
     resizeObs.observe(scrollRef.value);
   }
   void initReader();
   window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('resize', recalcPagination);
+  window.addEventListener('resize', onWindowResize);
   readStartTs = Date.now();
   readTrackTimer = setInterval(() => {
     if (!book.value) return;
@@ -2493,12 +2657,14 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  scheduleSaveChapterPos(true);
+  if (posSaveTimer) clearTimeout(posSaveTimer);
   void window.legado.setKeepScreenOn(false);
   if (book.value && store.settings.autoSyncProgress && store.settings.webdavUrl) {
     window.legado.syncBookProgressToWebDav(book.value.bookUrl).catch(() => undefined);
   }
   window.removeEventListener('keydown', onKeyDown);
-  window.removeEventListener('resize', recalcPagination);
+  window.removeEventListener('resize', onWindowResize);
   resizeObs?.disconnect();
   if (readTrackTimer) clearInterval(readTrackTimer);
   if (clockTimer) clearInterval(clockTimer);
@@ -2534,7 +2700,7 @@ onBeforeUnmount(() => {
 
 .rd-brightness-veil {
   position: fixed;
-  inset: 40px 0 0 0;
+  inset: var(--lc-titlebar-h, 40px) 0 0 0;
   background: #000000;
   pointer-events: none;
   z-index: 55;
@@ -2585,6 +2751,14 @@ onBeforeUnmount(() => {
 
 .rd-page-header {
   padding-right: 48px;
+}
+
+.rd-page-header.has-divider {
+  border-bottom: 1px solid color-mix(in srgb, var(--rd-sub) 22%, transparent);
+}
+
+.rd-page-footer.has-divider {
+  border-top: 1px solid color-mix(in srgb, var(--rd-sub) 22%, transparent);
 }
 
 .ph-left,
@@ -2671,6 +2845,10 @@ onBeforeUnmount(() => {
   font-size: 1.38em;
   font-weight: 700;
   line-height: 1.4;
+}
+
+.rd-title.is-centered {
+  text-align: center;
 }
 
 .rd-loading,

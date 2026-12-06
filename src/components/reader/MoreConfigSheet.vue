@@ -6,6 +6,42 @@
           <!-- 1:1 对齐 legadoC MoreConfigDialog / pref_config_read.xml -->
           <label class="ms-item">
             <div class="ms-meta">
+              <span class="ms-title">最大化阅读时自动隐藏顶栏</span>
+              <span class="ms-sub">最大化或全屏阅读时隐藏上方窗口栏，鼠标移至顶部边缘自动浮现</span>
+            </div>
+            <input
+              type="checkbox"
+              :checked="store.settings.hideTitleBarOnMaximize !== false"
+              @change="save({ hideTitleBarOnMaximize: ($event.target as HTMLInputElement).checked })"
+            />
+          </label>
+
+          <label class="ms-item">
+            <div class="ms-meta">
+              <span class="ms-title">正文两端对齐</span>
+              <span class="ms-sub">对齐安卓阅读C 排版，使左右页边齐整如纸质书</span>
+            </div>
+            <input
+              type="checkbox"
+              :checked="store.settings.textFullJustify !== false"
+              @change="save({ textFullJustify: ($event.target as HTMLInputElement).checked })"
+            />
+          </label>
+
+          <label class="ms-item">
+            <div class="ms-meta">
+              <span class="ms-title">页眉页脚分隔线</span>
+              <span class="ms-sub">在页眉下方与页脚上方显示极细分隔线</span>
+            </div>
+            <input
+              type="checkbox"
+              :checked="Boolean(store.settings.showHeaderFooterDivider)"
+              @change="save({ showHeaderFooterDivider: ($event.target as HTMLInputElement).checked })"
+            />
+          </label>
+
+          <label class="ms-item">
+            <div class="ms-meta">
               <span class="ms-title">平板 / 横屏双页</span>
               <span class="ms-sub">宽屏下左右两栏并排阅读</span>
             </div>
@@ -212,7 +248,7 @@ function toggleDouble(checked: boolean) {
 <style scoped>
 .sheet-backdrop {
   position: fixed;
-  inset: 40px 0 0 0;
+  inset: var(--lc-titlebar-h, 40px) 0 0 0;
   z-index: 65;
   display: flex;
   flex-direction: column;
