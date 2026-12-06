@@ -553,7 +553,9 @@ function registerIpcHandlers() {
   ipcMain.handle('tts:synthesize', async (_e, opts) => {
     const useCache =
       !opts.skipCache && store.getSettings().ttsDiskCacheEnabled && Boolean(opts.bookUrl);
-    const voiceKey = `${opts.engine}|${opts.scriptEngineId || opts.httpTtsId || ''}|${opts.voiceId || ''}|${opts.styleId || ''}`;
+    const modelTag =
+      opts.model || (opts.engine === 'openai' ? store.getSettings().ttsOpenAiModel || '' : '');
+    const voiceKey = `${opts.engine}|${opts.scriptEngineId || opts.httpTtsId || modelTag}|${opts.voiceId || ''}|${opts.styleId || ''}`;
     if (useCache) {
       const hit = cacheManager.getCachedTtsAudio(
         opts.bookUrl,

@@ -268,6 +268,7 @@ export interface LegadoApi {
     httpTtsId?: number;
     scriptEngineId?: string;
     styleId?: string;
+    model?: string;
     emotion?: string;
     skipCache?: boolean;
   }): Promise<{ audioBase64: string; mimeType: string; usedEngine: TtsEngineKind; fromCache?: boolean }>;

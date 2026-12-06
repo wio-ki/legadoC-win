@@ -219,4 +219,4 @@ const api: LegadoApi = {
   },
 };
 
-contextBridge.exposeInMainWorld('legado', api);
+contextBridge.exposeInMainWorld('__legadoRaw', api);

@@ -78,6 +78,12 @@ function options() {
     return [
         { key: "apiKey", label: "Step Plan API Key", type: "password", defaultValue: "" },
         {
+            key: "model",
+            label: "模型（可自由输入新模型）",
+            type: "text",
+            defaultValue: STEPFUN_MODEL
+        },
+        {
             key: "synthesisSpeed",
             label: "合成语速",
             type: "select",
@@ -148,7 +154,7 @@ function buildStepFunPayload(text, voice, options, ctx) {
     var actorInstruction = synthesis ? trimText(synthesis.performance_instruction) : "";
     var input = actorInstruction ? "（" + actorInstruction + "）" + content : content;
     var payload = {
-        model: STEPFUN_MODEL,
+        model: trimText(options && options.model) || STEPFUN_MODEL,
         voice: trimText(voice && voice.id),
         input: input,
         response_format: outputFormat(options),

@@ -12,8 +12,8 @@
         <label class="sed-toggle">
           <input
             type="checkbox"
-            :checked="configEngine.enabled"
-            @change="updateConfigField({ enabled: ($event.target as HTMLInputElement).checked })"
+            :checked="configEnabled"
+            @change="onConfigEnabledChange(($event.target as HTMLInputElement).checked)"
           />
           <span>启用此引擎</span>
         </label>
@@ -32,8 +32,27 @@
         <div class="sed-opt-grid">
           <label v-for="opt in configOptions" :key="opt.key" class="sed-field">
             <span>{{ opt.label || opt.key }}</span>
+            <template v-if="isEditableComboOption(opt)">
+              <input
+                class="lc-input"
+                type="text"
+                :list="`sed-opt-list-${opt.key}`"
+                :placeholder="opt.hint || opt.defaultValue || '可直接选择或输入新模型/地址'"
+                :value="configOptionValues[opt.key] ?? opt.defaultValue ?? ''"
+                @input="setOptionValue(opt.key, ($event.target as HTMLInputElement).value)"
+              />
+              <datalist :id="`sed-opt-list-${opt.key}`">
+                <option
+                  v-for="(v, i) in opt.values || []"
+                  :key="i"
+                  :value="typeof v === 'string' ? v : v.value"
+                >
+                  {{ typeof v === 'string' ? v : v.label }}
+                </option>
+              </datalist>
+            </template>
             <select
-              v-if="opt.type === 'select' && opt.values?.length"
+              v-else-if="opt.type === 'select' && opt.values?.length"
               class="lc-select"
               :value="configOptionValues[opt.key] ?? opt.defaultValue ?? ''"
               @change="setOptionValue(opt.key, ($event.target as HTMLSelectElement).value)"
@@ -71,7 +90,7 @@
             <span>当前发音人</span>
             <select
               class="lc-select"
-              :value="configEngine.activeVoiceId || ''"
+              :value="configActiveVoiceId"
               @change="onConfigVoiceChange(($event.target as HTMLSelectElement).value)"
             >
               <option v-if="configVoices.length === 0" value="">（点击右上角刷新发音人）</option>
@@ -84,8 +103,8 @@
             <span>表达风格 / 情绪</span>
             <select
               class="lc-select"
-              :value="configEngine.activeStyleId || ''"
-              @change="updateConfigField({ activeStyleId: ($event.target as HTMLSelectElement).value })"
+              :value="configActiveStyleId"
+              @change="onConfigStyleChange(($event.target as HTMLSelectElement).value)"
             >
               <option value="">默认 / 自动</option>
               <option v-for="st in activeConfigStyles" :key="st.id" :value="st.id">
@@ -196,13 +215,30 @@
         >
           <input type="radio" :checked="draftEngine === 'openai'" @change.stop="selectEngine('openai')" />
           <div class="sed-row-body">
-            <div class="sed-row-title">OpenAI 兼容 TTS（复用 AI 接口密钥）</div>
-            <div v-if="draftEngine === 'openai'" class="sed-inline-ctrl" @click.stop>
-              <select v-model="draftOpenAiVoice" class="lc-select sed-inline-select">
-                <option v-for="ov in ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer']" :key="ov" :value="ov">
-                  {{ ov }}
-                </option>
-              </select>
+            <div class="sed-row-title">OpenAI 兼容 TTS（复用 AI 接口密钥 · 模型/音色自由输入）</div>
+            <div v-if="draftEngine === 'openai'" class="sed-inline-ctrl sed-openai-pair" @click.stop>
+              <input
+                v-model="draftOpenAiModel"
+                class="lc-input"
+                list="sed-openai-models"
+                placeholder="模型名（如 tts-1 / gpt-4o-mini-tts）"
+              />
+              <datalist id="sed-openai-models">
+                <option value="tts-1" />
+                <option value="tts-1-hd" />
+                <option value="gpt-4o-mini-tts" />
+                <option value="FunAudioLLM/CosyVoice2-0.5B" />
+                <option value="kokoro" />
+              </datalist>
+              <input
+                v-model="draftOpenAiVoice"
+                class="lc-input"
+                list="sed-openai-voices"
+                placeholder="音色名（如 alloy / nova）"
+              />
+              <datalist id="sed-openai-voices">
+                <option v-for="ov in ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'onyx', 'nova', 'sage', 'shimmer', 'verse']" :key="ov" :value="ov" />
+              </datalist>
             </div>
           </div>
           <span class="sed-badge ai">AI</span>
@@ -328,6 +364,7 @@ const store = useAppStore();
 const draftEngine = ref<TtsEngineKind>('edge');
 const draftEdgeVoiceId = ref('zh-CN-XiaoxiaoNeural');
 const draftOpenAiVoice = ref('alloy');
+const draftOpenAiModel = ref('tts-1');
 const draftHttpId = ref<number | undefined>(undefined);
 const draftScriptEngineId = ref<string>('');
 const draftSystemVoiceName = ref<string>('');
@@ -338,11 +375,15 @@ const importDraft = ref('');
 
 // V2 Script Engine config view
 const configEngineId = ref<string | null>(null);
+const configEnabled = ref(false);
+const configActiveVoiceId = ref('');
+const configActiveStyleId = ref('');
 const configOptions = ref<TtsScriptOption[]>([]);
 const configOptionValues = ref<Record<string, string>>({});
 const configVoices = ref<TtsScriptVoice[]>([]);
 const configScriptDraft = ref('');
 const loadingVoices = ref(false);
+let configSaveChain: Promise<void> = Promise.resolve();
 
 // Live preview audio
 const previewing = ref(false);
@@ -356,9 +397,7 @@ const configEngine = computed(() =>
 );
 
 const activeConfigStyles = computed(() => {
-  const eng = configEngine.value;
-  if (!eng) return [];
-  const v = configVoices.value.find((x) => x.id === eng.activeVoiceId);
+  const v = configVoices.value.find((x) => x.id === configActiveVoiceId.value);
   return v?.styles || [];
 });
 
@@ -394,6 +433,7 @@ watch(
         ? sel.voiceId
         : store.settings.ttsVoiceId || 'zh-CN-XiaoxiaoNeural';
     draftOpenAiVoice.value = sel.engine === 'openai' && sel.voiceId ? sel.voiceId : 'alloy';
+    draftOpenAiModel.value = store.settings.ttsOpenAiModel || 'tts-1';
     draftHttpId.value = sel.httpTtsId ?? store.settings.ttsHttpId ?? store.httpTts[0]?.id;
     draftScriptEngineId.value =
       sel.scriptEngineId ?? store.settings.ttsScriptEngineId ?? '';
@@ -401,6 +441,12 @@ watch(
   },
   { immediate: true },
 );
+
+function isEditableComboOption(opt: TtsScriptOption): boolean {
+  if (opt.type !== 'select' || !opt.values?.length) return false;
+  if (/(model|version|api|url|endpoint)/i.test(opt.key)) return true;
+  return opt.values.length <= 1;
+}
 
 function voiceNameFor(eng: TtsScriptEngine): string {
   const v = eng.voices?.find((x) => x.id === eng.activeVoiceId);
@@ -428,9 +474,12 @@ function selectScriptEngine(eng: TtsScriptEngine) {
 
 async function openScriptConfig(eng: TtsScriptEngine) {
   configEngineId.value = eng.id;
+  configEnabled.value = Boolean(eng.enabled);
+  configActiveVoiceId.value = eng.activeVoiceId || '';
+  configActiveStyleId.value = eng.activeStyleId || '';
   configScriptDraft.value = eng.script;
   configOptionValues.value = { ...(eng.optionValues || {}) };
-  configVoices.value = eng.voices || [];
+  configVoices.value = eng.voices ? JSON.parse(JSON.stringify(eng.voices)) : [];
   try {
     configOptions.value = await window.legado.getTtsScriptOptions(eng.id);
     for (const o of configOptions.value) {
@@ -442,28 +491,71 @@ async function openScriptConfig(eng: TtsScriptEngine) {
     configOptions.value = [];
   }
   if (configVoices.value.length === 0) {
-    void refreshConfigVoices(false);
+    await refreshConfigVoices(false);
   }
 }
 
-function closeScriptConfig() {
+function persistConfigDraft(showToast = false): Promise<void> {
+  const run = configSaveChain.then(async () => {
+    const eng = configEngine.value;
+    if (!eng) return;
+    try {
+      const plain: TtsScriptEngine = JSON.parse(
+        JSON.stringify({
+          ...eng,
+          enabled: configEnabled.value,
+          optionValues: { ...configOptionValues.value },
+          activeVoiceId: configActiveVoiceId.value || configVoices.value[0]?.id || '',
+          activeStyleId: configActiveStyleId.value || '',
+          voices: configVoices.value,
+          script: configScriptDraft.value || eng.script,
+        }),
+      );
+      store.ttsScriptEngines = await window.legado.saveTtsScriptEngine(plain);
+      if (showToast) {
+        store.toast(
+          plain.enabled ? `已保存并启用「${plain.name}」` : `已保存「${plain.name}」配置`,
+          'success',
+        );
+      }
+    } catch (e) {
+      store.toast(`保存引擎配置失败：${cleanIpcErrorMessage(e)}`, 'error', 4200);
+    }
+  });
+  configSaveChain = run.catch(() => undefined);
+  return run;
+}
+
+async function closeScriptConfig() {
+  const targetId = configEngineId.value;
+  const wasEnabled = configEnabled.value;
+  await persistConfigDraft(true);
+  if (wasEnabled && targetId) {
+    draftEngine.value = 'script';
+    draftScriptEngineId.value = targetId;
+  }
   configEngineId.value = null;
 }
 
-async function updateConfigField(patch: Partial<TtsScriptEngine>) {
-  const eng = configEngine.value;
-  if (!eng) return;
-  const updated: TtsScriptEngine = { ...eng, ...patch };
-  store.ttsScriptEngines = await window.legado.saveTtsScriptEngine(updated);
+function onConfigEnabledChange(checked: boolean) {
+  configEnabled.value = checked;
+  void persistConfigDraft(false);
 }
 
-async function setOptionValue(key: string, value: string) {
+function setOptionValue(key: string, value: string) {
   configOptionValues.value = { ...configOptionValues.value, [key]: value };
-  await updateConfigField({ optionValues: { ...configOptionValues.value } });
+  void persistConfigDraft(false);
 }
 
-async function onConfigVoiceChange(voiceId: string) {
-  await updateConfigField({ activeVoiceId: voiceId, activeStyleId: '' });
+function onConfigVoiceChange(voiceId: string) {
+  configActiveVoiceId.value = voiceId;
+  configActiveStyleId.value = '';
+  void persistConfigDraft(false);
+}
+
+function onConfigStyleChange(styleId: string) {
+  configActiveStyleId.value = styleId;
+  void persistConfigDraft(false);
 }
 
 async function refreshConfigVoices(force: boolean) {
@@ -471,9 +563,13 @@ async function refreshConfigVoices(force: boolean) {
   if (!eng) return;
   loadingVoices.value = true;
   try {
+    await persistConfigDraft(false);
     const list = await window.legado.fetchTtsScriptVoices(eng.id, force);
-    configVoices.value = list;
-    store.ttsScriptEngines = await window.legado.getTtsScriptEngines();
+    configVoices.value = JSON.parse(JSON.stringify(list));
+    if (!configActiveVoiceId.value && list.length > 0) {
+      configActiveVoiceId.value = list[0].id;
+    }
+    await persistConfigDraft(false);
     if (force) store.toast(`已获取 ${list.length} 个发音人`, 'success');
   } catch (e) {
     if (force) store.toast(`获取发音人失败：${cleanIpcErrorMessage(e)}`, 'error');
@@ -485,7 +581,7 @@ async function refreshConfigVoices(force: boolean) {
 async function saveScriptCode() {
   const eng = configEngine.value;
   if (!eng) return;
-  await updateConfigField({ script: configScriptDraft.value });
+  await persistConfigDraft(false);
   configOptions.value = await window.legado.getTtsScriptOptions(eng.id);
   store.toast('脚本源码已保存', 'success');
 }
@@ -616,6 +712,7 @@ async function runPreview(sel: EffectiveTtsSelection, sampleText = DEFAULT_TTS_P
       httpTtsId: sel.httpTtsId,
       scriptEngineId: sel.scriptEngineId,
       styleId: sel.styleId,
+      model: sel.engine === 'openai' ? draftOpenAiModel.value.trim() || 'tts-1' : undefined,
       skipCache: true,
     });
     const el = new Audio(`data:${res.mimeType || 'audio/mpeg'};base64,${res.audioBase64}`);
@@ -641,19 +738,20 @@ function previewSelected() {
   void runPreview(buildDraftSelection());
 }
 
-function previewScriptEngine(eng: TtsScriptEngine) {
-  if (!eng.enabled) {
+async function previewScriptEngine(eng: TtsScriptEngine) {
+  await persistConfigDraft(false);
+  if (!configEnabled.value) {
     store.toast('请先勾选「启用此引擎」后再试听', 'info');
     return;
   }
-  const activeVoice = configVoices.value.find((v) => v.id === eng.activeVoiceId);
+  const activeVoice = configVoices.value.find((v) => v.id === configActiveVoiceId.value);
   const sample = activeVoice?.sampleText || eng.sampleText || DEFAULT_TTS_PREVIEW_TEXT;
   void runPreview(
     {
       engine: 'script',
       scriptEngineId: eng.id,
-      voiceId: eng.activeVoiceId || '',
-      styleId: eng.activeStyleId || '',
+      voiceId: configActiveVoiceId.value || '',
+      styleId: configActiveStyleId.value || '',
     },
     sample,
   );
@@ -663,6 +761,8 @@ async function applyToBook() {
   const sel = buildDraftSelection();
   if (sel.engine === 'system') {
     await store.saveSettings({ ttsSystemVoiceName: draftSystemVoiceName.value });
+  } else if (sel.engine === 'openai') {
+    await store.saveSettings({ ttsOpenAiModel: draftOpenAiModel.value.trim() || 'tts-1' });
   }
   stopPreview();
   emit('applied', 'book', sel);
@@ -673,7 +773,12 @@ async function applyGlobal() {
   const sel = buildDraftSelection();
   await store.saveSettings({
     ttsEngine: sel.engine,
-    ttsVoiceId: sel.engine === 'edge' ? sel.voiceId : store.settings.ttsVoiceId,
+    ttsVoiceId:
+      sel.engine === 'edge' || sel.engine === 'openai' ? sel.voiceId : store.settings.ttsVoiceId,
+    ttsOpenAiModel:
+      sel.engine === 'openai'
+        ? draftOpenAiModel.value.trim() || 'tts-1'
+        : store.settings.ttsOpenAiModel,
     ttsHttpId: sel.engine === 'http' ? sel.httpTtsId : store.settings.ttsHttpId,
     ttsScriptEngineId:
       sel.engine === 'script' ? sel.scriptEngineId : store.settings.ttsScriptEngineId,
@@ -802,6 +907,13 @@ onBeforeUnmount(stopPreview);
 .sed-inline-select {
   width: 100%;
   max-width: 340px;
+}
+
+.sed-openai-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  max-width: 420px;
 }
 
 .sed-badge {

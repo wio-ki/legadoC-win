@@ -797,6 +797,7 @@ export interface AppSettings {
   // 听书 TTS（1:1 对齐 legadoC ReadAloudDialog / TtsEngineStore）
   ttsEngine: TtsEngineKind;
   ttsVoiceId: string;
+  ttsOpenAiModel?: string;
   ttsHttpId?: number;
   ttsScriptEngineId?: string;
   ttsStyleId?: string;

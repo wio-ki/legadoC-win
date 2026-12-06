@@ -386,6 +386,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
   ttsEngine: 'edge',
   ttsVoiceId: 'zh-CN-XiaoxiaoNeural',
+  ttsOpenAiModel: 'tts-1',
   ttsScriptEngineId: '',
   ttsStyleId: '',
   ttsSystemVoiceName: '',

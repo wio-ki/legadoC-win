@@ -8315,6 +8315,7 @@ function options() {
     return [
         { key: "apiKey", label: "Mossland API Key", type: "password", defaultValue: "" },
         { key: "baseUrl", label: "服务地址", type: "text", defaultValue: MOSS_DEFAULT_BASE_URL },
+        { key: "model", label: "模型（可自由输入新模型）", type: "text", defaultValue: "moss-tts" },
         { key: "version", label: "模型版本（可选）", type: "text", defaultValue: "" },
         {
             key: "outputFormat",
@@ -8341,7 +8342,7 @@ function synthesize(text, voice, params, options, ctx) {
     if (!voiceId) throw "请先选择 Mossland 发音人";
     var format = outputFormat(options);
     var payload = {
-        model: "moss-tts",
+        model: trimText(options && options.model) || "moss-tts",
         input: String(text || ""),
         voice_id: voiceId,
         response_format: format,

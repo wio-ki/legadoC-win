@@ -63,6 +63,7 @@ export interface SynthesizeOptions {
   httpTtsId?: number;
   scriptEngineId?: string;
   styleId?: string;
+  model?: string;
   emotion?: string;
 }
 
@@ -211,7 +212,7 @@ export class TtsEngineService {
     }
 
     if (opts.engine === 'openai') {
-      return this.synthesizeOpenAiTts(cleanText, opts.voiceId, opts.rate ?? 1.0);
+      return this.synthesizeOpenAiTts(cleanText, opts.voiceId, opts.rate ?? 1.0, opts.model);
     }
 
     if (opts.engine === 'edge') {
@@ -647,7 +648,12 @@ export class TtsEngineService {
     };
   }
 
-  async synthesizeOpenAiTts(text: string, voice: string, rate: number): Promise<SynthesizeResult> {
+  async synthesizeOpenAiTts(
+    text: string,
+    voice: string,
+    rate: number,
+    customModel?: string,
+  ): Promise<SynthesizeResult> {
     const settings = this.store.getSettings();
     const provider =
       this.store.getAiProviders().find((p) => p.id === settings.aiActiveProviderId) ||
@@ -655,6 +661,7 @@ export class TtsEngineService {
     if (!provider || !provider.apiKey) {
       throw new Error('请先在 AI 设置中配置 OpenAI 兼容接口密钥');
     }
+    const model = (customModel || settings.ttsOpenAiModel || 'tts-1').trim() || 'tts-1';
     const endpoint = `${provider.baseUrl.replace(/\/+$/, '')}/audio/speech`;
     const res = await fetch(endpoint, {
       method: 'POST',
@@ -663,7 +670,7 @@ export class TtsEngineService {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'tts-1',
+        model,
         voice: voice || 'alloy',
         input: text,
         speed: Math.min(4, Math.max(0.25, rate)),
