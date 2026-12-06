@@ -364,7 +364,7 @@
                 <span>上边距 {{ store.settings.readerPaddingTop }}</span>
                 <input
                   type="range"
-                  min="8"
+                  min="0"
                   max="80"
                   :value="store.settings.readerPaddingTop"
                   @input="save({ readerPaddingTop: Number(($event.target as HTMLInputElement).value) })"
@@ -374,7 +374,7 @@
                 <span>下边距 {{ store.settings.readerPaddingBottom }}</span>
                 <input
                   type="range"
-                  min="8"
+                  min="0"
                   max="80"
                   :value="store.settings.readerPaddingBottom"
                   @input="save({ readerPaddingBottom: Number(($event.target as HTMLInputElement).value) })"

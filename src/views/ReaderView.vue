@@ -935,8 +935,11 @@ const curtainParagraphs = computed(() =>
 function buildPagedArticleStyle(pageIndex: number, disableAnim: boolean): Record<string, string> {
   const s = store.settings;
   const weightMap = { light: '300', normal: '400', bold: '600' } as const;
-  const padTop = s.readerPaddingTop ?? 24;
-  const padBottom = s.readerPaddingBottom ?? 24;
+  const rawPadTop = s.readerPaddingTop ?? 12;
+  const rawPadBottom = s.readerPaddingBottom ?? 12;
+  // 页眉/页脚已自带上下缓冲，避免叠加双重上下大留白；用户调大边距仍平滑生效
+  const padTop = s.showHeaderFooter ? Math.max(4, rawPadTop - 16) : rawPadTop;
+  const padBottom = s.showHeaderFooter ? Math.max(4, rawPadBottom - 18) : rawPadBottom;
   const padLeft = s.readerPaddingLeft ?? 36;
   const padRight = s.readerPaddingRight ?? 36;
 
@@ -2569,12 +2572,12 @@ onBeforeUnmount(() => {
 .rd-page-footer {
   position: relative;
   z-index: 2;
-  height: 30px;
+  height: 24px;
   padding: 0 28px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--rd-sub);
   user-select: none;
   flex-shrink: 0;
@@ -2596,8 +2599,8 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 0;
   right: 16px;
-  width: 18px;
-  height: 28px;
+  width: 16px;
+  height: 24px;
   border: none;
   background: rgba(128, 128, 128, 0.22);
   cursor: pointer;
@@ -2659,10 +2662,12 @@ onBeforeUnmount(() => {
 
 .rd-article {
   margin: 0 auto;
+  orphans: 1;
+  widows: 1;
 }
 
 .rd-title {
-  margin: 0 0 22px;
+  margin: 0 0 16px;
   font-size: 1.38em;
   font-weight: 700;
   line-height: 1.4;
@@ -2687,6 +2692,8 @@ onBeforeUnmount(() => {
 .rd-para-wrap {
   border-radius: 6px;
   transition: background 0.2s ease;
+  orphans: 1;
+  widows: 1;
 }
 
 .rd-para-wrap.tts-active {
@@ -2702,6 +2709,8 @@ onBeforeUnmount(() => {
 .rd-para {
   margin: 0;
   word-break: break-word;
+  orphans: 1;
+  widows: 1;
 }
 
 .rd-img-group {

@@ -1,7 +1,7 @@
 {
   "name": "legadoc-win",
   "productName": "阅读C",
-  "version": "2.0.7",
+  "version": "2.0.8",
   "description": "阅读C Windows 桌面版 - 原样移植 CCSSNE/legadoC（完整书源引擎、液态玻璃UI、嵌套合集与书源融合、段评气泡、多角色听书TTS、AI净化/陪读/创作、WebDAV备份互通与软件内自动更新）",
   "author": "wio-ki",
   "license": "GPL-3.0",
