@@ -9,13 +9,18 @@ import {
   Menu,
   nativeImage,
   powerSaveBlocker,
+  session,
   shell,
   Tray,
 } from 'electron';
 import { LegadoStore } from './store';
 import { BookSourceEngine } from './engine/bookSourceEngine';
 import { importLocalBook } from './engine/localBookParser';
-import { openSourceBrowserWindow } from './engine/webViewFetcher';
+import {
+  getSourceSession,
+  installMediaHeaderInterceptor,
+  openSourceBrowserWindow,
+} from './engine/webViewFetcher';
 import { ReviewEngine } from './engine/reviewEngine';
 import { TtsEngineService } from './engine/ttsEngine';
 import { AiEngineService } from './engine/aiEngine';
@@ -161,6 +166,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       webSecurity: false, // allow local file:// covers & reader images cleanly
+      webviewTag: true, // enable in-app BottomWebViewSheet (<webview>) for 段评 / 本章说 / 书籍讨论
     },
   });
 
@@ -451,6 +457,23 @@ function registerIpcHandlers() {
     },
   );
   ipcMain.handle(
+    'sources:content-action',
+    async (
+      _e,
+      sourceUrl: string,
+      actionJs: string,
+      ctx?: { bookUrl?: string; chapterIndex?: number },
+    ) => {
+      const src = store.getBookSource(sourceUrl);
+      if (!src) throw new Error('书源不存在');
+      const book = ctx?.bookUrl ? store.getBook(ctx.bookUrl) : undefined;
+      const chapters = ctx?.bookUrl ? store.getChapters(ctx.bookUrl) : [];
+      const chapter =
+        typeof ctx?.chapterIndex === 'number' ? chapters[ctx.chapterIndex] : undefined;
+      return bookEngine.runSourceContentAction(src, actionJs, book, chapter);
+    },
+  );
+  ipcMain.handle(
     'sources:login-submit',
     async (_e, sourceUrl: string, formValues: Record<string, string>) => {
       const src = store.getBookSource(sourceUrl);
@@ -670,7 +693,11 @@ if (!gotLock) {
     }
   });
 
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
   app.whenReady().then(() => {
+    installMediaHeaderInterceptor(session.defaultSession);
+    installMediaHeaderInterceptor(getSourceSession());
     store = new LegadoStore(app.getPath('userData'));
     bookEngine = new BookSourceEngine(store);
     reviewEngine = new ReviewEngine(store);

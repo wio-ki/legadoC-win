@@ -1,5 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AiStreamChunkEvent, LegadoApi, UpdateStateDto } from '../shared/ipcApi';
+import type {
+  AiStreamChunkEvent,
+  LegadoApi,
+  SourceShowBrowserEvent,
+  UpdateStateDto,
+} from '../shared/ipcApi';
 
 const api: LegadoApi = {
   // Window & App
@@ -74,6 +79,8 @@ const api: LegadoApi = {
   resolveSourceLoginUi: (sourceUrl) => ipcRenderer.invoke('sources:login-ui', sourceUrl),
   runSourceLoginAction: (sourceUrl, actionJs, formValues, saveLoginInfo = true) =>
     ipcRenderer.invoke('sources:login-action', sourceUrl, actionJs, formValues, saveLoginInfo),
+  runSourceContentAction: (sourceUrl, actionJs, ctx) =>
+    ipcRenderer.invoke('sources:content-action', sourceUrl, actionJs, ctx),
   submitSourceLogin: (sourceUrl, formValues) =>
     ipcRenderer.invoke('sources:login-submit', sourceUrl, formValues),
   clearSourceLoginHeader: (sourceUrl) => ipcRenderer.invoke('sources:login-clear-header', sourceUrl),
@@ -83,6 +90,11 @@ const api: LegadoApi = {
       cb(data);
     ipcRenderer.on('source:toast', listener);
     return () => ipcRenderer.removeListener('source:toast', listener);
+  },
+  onSourceShowBrowser: (cb) => {
+    const listener = (_ev: Electron.IpcRendererEvent, data: SourceShowBrowserEvent) => cb(data);
+    ipcRenderer.on('source:show-browser', listener);
+    return () => ipcRenderer.removeListener('source:show-browser', listener);
   },
   fuseAudioAndTextBooks: (audioUrl, textUrl) =>
     ipcRenderer.invoke('sources:fuse', audioUrl, textUrl),

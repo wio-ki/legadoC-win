@@ -179,8 +179,8 @@ function makeSandbox() {
     longToast: (msg) => rpc('java.toast', { message: String(msg ?? ''), long: true }),
     log: (msg) => rpc('java.log', { message: typeof msg === 'string' ? msg : JSON.stringify(msg) }),
     startBrowser: (url, title) => rpc('java.startBrowser', { url: String(url || ''), title: String(title || '') }),
-    startBrowserDp: (url, title) => rpc('java.startBrowser', { url: String(url || ''), title: String(title || '') }),
-    showReadingBrowser: (url, title) => rpc('java.startBrowser', { url: String(url || ''), title: String(title || '') }),
+    startBrowserDp: (url, title) => rpc('java.showBrowser', { url: String(url || ''), html: '', title: String(title || '段评') }),
+    showReadingBrowser: (url, title) => rpc('java.showBrowser', { url: String(url || ''), html: '', title: String(title || '评论') }),
     startBrowserAwait: (url, title, reflow) => {
       const r = rpc('java.startBrowserAwait', { url: String(url || ''), title: String(title || ''), reflow: Boolean(reflow) });
       if (!r.confirmed) throw new Error('USER_CANCELLED');
@@ -478,13 +478,28 @@ export class LegadoJsRuntime {
             return replyRpc({ value: res });
           }
           case 'java.showBrowser': {
-            await openInteractiveBrowserWindow({
-              url: String(payload.url || ''),
-              html: String(payload.html || ''),
-              title: opts.source.bookSourceName,
-              awaitConfirm: false,
-              store: this.store,
-            });
+            const bUrl = String(payload.url || '');
+            const bHtml = String(payload.html || '');
+            const bTitle = String(payload.title || opts.source.bookSourceName || '详情');
+            if (opts.mainWindow && !opts.mainWindow.isDestroyed()) {
+              // 1:1 Android BottomWebViewDialog: open sleek in-app WebView sheet without blocking worker!
+              opts.mainWindow.webContents.send('source:show-browser', {
+                url: bUrl,
+                html: bHtml,
+                title: bTitle,
+                preloadJs: String(payload.preloadJs || ''),
+                config: String(payload.config || ''),
+                sourceUrl: opts.source.bookSourceUrl,
+              });
+            } else {
+              openInteractiveBrowserWindow({
+                url: bUrl,
+                html: bHtml,
+                title: bTitle,
+                awaitConfirm: false,
+                store: this.store,
+              }).catch(() => undefined);
+            }
             return replyRpc({ value: true });
           }
           case 'java.reLoginView':

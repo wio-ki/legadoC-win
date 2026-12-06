@@ -159,7 +159,7 @@ onMounted(() => {
 .sheet-backdrop {
   position: fixed;
   inset: 38px 0 0 0;
-  z-index: 70;
+  z-index: 85;
   display: flex;
   justify-content: flex-start;
   background: rgba(0, 0, 0, 0.22);

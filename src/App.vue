@@ -40,6 +40,7 @@
 
     <UpdateBanner />
     <CommandPalette />
+    <SourceWebViewSheet :sheet="activeSourceSheet" @close="activeSourceSheet = null" />
 
     <!-- 全局玻璃 Toast 通知 -->
     <div class="toast-stack" aria-live="polite">
@@ -56,12 +57,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useAppStore } from '@/stores/appStore';
+import type { SourceShowBrowserEvent } from '../shared/ipcApi';
 import TitleBar from '@/components/TitleBar.vue';
 import GlassNavShell from '@/components/GlassNavShell.vue';
 import UpdateBanner from '@/components/UpdateBanner.vue';
 import CommandPalette from '@/components/CommandPalette.vue';
+import SourceWebViewSheet from '@/components/SourceWebViewSheet.vue';
 import ShelfView from '@/views/ShelfView.vue';
 import HomepageView from '@/views/HomepageView.vue';
 import DiscoverView from '@/views/DiscoverView.vue';
@@ -77,6 +80,7 @@ import ReaderView from '@/views/ReaderView.vue';
 
 const store = useAppStore();
 const showNav = computed(() => store.ready && !store.subPage && !store.shelfMultiSelect);
+const activeSourceSheet = ref<SourceShowBrowserEvent | null>(null);
 
 function onGlobalKeyDown(ev: KeyboardEvent) {
   if ((ev.ctrlKey || ev.metaKey) && (ev.key === 'k' || ev.key === 'K')) {
@@ -86,6 +90,7 @@ function onGlobalKeyDown(ev: KeyboardEvent) {
 }
 
 let offSourceToast: (() => void) | null = null;
+let offSourceBrowser: (() => void) | null = null;
 
 onMounted(() => {
   store.bootstrap();
@@ -93,11 +98,15 @@ onMounted(() => {
   offSourceToast = window.legado.onSourceToast((ev) => {
     store.toast(ev.message, 'info', ev.long ? 4200 : 2600);
   });
+  offSourceBrowser = window.legado.onSourceShowBrowser((ev) => {
+    activeSourceSheet.value = ev;
+  });
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKeyDown);
   offSourceToast?.();
+  offSourceBrowser?.();
 });
 </script>
 

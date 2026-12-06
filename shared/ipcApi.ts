@@ -24,6 +24,7 @@ import type {
   ReplaceRule,
   ReviewBubble,
   ReviewSnapshot,
+  RichContentImage,
   RssArticle,
   RssSource,
   SearchResultBook,
@@ -59,6 +60,7 @@ export interface ParsedChapterParagraphDto {
   index: number;
   text: string;
   images: string[];
+  richImages?: RichContentImage[];
   bubbles: ReviewBubble[];
   rawUseHtml?: string;
 }
@@ -67,7 +69,19 @@ export interface ChapterContentResponse {
   rawContent: string;
   cleanText: string;
   audioUrl?: string;
+  videoUrl?: string;
+  mediaHeaders?: Record<string, string>;
+  updatedBook?: Book;
   paragraphs: ParsedChapterParagraphDto[];
+}
+
+export interface SourceShowBrowserEvent {
+  url: string;
+  html?: string;
+  title?: string;
+  preloadJs?: string;
+  config?: string;
+  sourceUrl?: string;
 }
 
 export interface AiStreamChunkEvent {
@@ -193,10 +207,12 @@ export interface LegadoApi {
   openSourceLoginBrowser(url: string, title?: string): Promise<{ closed: boolean; cookies: string }>;
   resolveSourceLoginUi(sourceUrl: string): Promise<SourceLoginUiDto>;
   runSourceLoginAction(sourceUrl: string, actionJs: string, formValues: Record<string, string>, saveLoginInfo?: boolean): Promise<JsExecutionOutcomeDto>;
+  runSourceContentAction(sourceUrl: string, actionJs: string, ctx?: { bookUrl?: string; chapterIndex?: number }): Promise<JsExecutionOutcomeDto>;
   submitSourceLogin(sourceUrl: string, formValues: Record<string, string>): Promise<JsExecutionOutcomeDto>;
   clearSourceLoginHeader(sourceUrl: string): Promise<void>;
   saveSourceVariable(sourceUrl: string, value: string): Promise<void>;
   onSourceToast(cb: (ev: { message: string; long: boolean }) => void): () => void;
+  onSourceShowBrowser(cb: (ev: SourceShowBrowserEvent) => void): () => void;
   fuseAudioAndTextBooks(audioBookUrl: string, textBookUrl: string): Promise<{ matchedChapters: number; fusedBubbles: number }>;
   clearAudioTextFusion(audioBookUrl: string): Promise<number>;
   getSearchHistory(): Promise<string[]>;

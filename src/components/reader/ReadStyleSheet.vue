@@ -44,7 +44,7 @@
               <div class="ss-inline-ctrl">
                 <select
                   class="lc-select"
-                  :value="store.settings.fontFamily"
+                  :value="matchedFontFamily"
                   @change="save({ fontFamily: ($event.target as HTMLSelectElement).value })"
                 >
                   <option v-for="f in WINDOWS_FONT_PRESETS" :key="f.label" :value="f.value">
@@ -456,6 +456,15 @@ const activeThemeName = computed(() =>
   store.settings.readerCustomBgColor ? '自定义样式' : store.activeReaderTheme.name,
 );
 
+const matchedFontFamily = computed(() => {
+  const cur = store.settings.fontFamily || '';
+  if (WINDOWS_FONT_PRESETS.some((f) => f.value === cur)) return cur;
+  if ((store.settings.customFonts || []).some((cf) => `'${cf.name}', sans-serif` === cur)) {
+    return cur;
+  }
+  return WINDOWS_FONT_PRESETS[0].value;
+});
+
 function save(patch: Partial<AppSettings>) {
   void store.saveSettings(patch);
 }
@@ -547,6 +556,7 @@ async function pickBgImage() {
 function resetToDefault() {
   save({
     readerThemeId: 'warm-paper',
+    fontFamily: WINDOWS_FONT_PRESETS[0].value,
     fontWeight: 'normal',
     fontSize: 19,
     lineHeight: 1.85,
@@ -582,7 +592,7 @@ function resetToDefault() {
 }
 
 .style-sheet {
-  background: rgba(var(--lc-surface-rgb), 0.94);
+  background: rgba(var(--lc-surface-rgb), var(--rd-panel-alpha, 0.94));
   backdrop-filter: blur(24px) saturate(1.45);
   -webkit-backdrop-filter: blur(24px) saturate(1.45);
   border-top: 1px solid var(--lc-border);

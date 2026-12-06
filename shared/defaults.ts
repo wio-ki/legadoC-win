@@ -314,7 +314,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   bookshelfColumns: 0,
 
   readerThemeId: 'warm-paper',
-  fontFamily: '"PingFang SC", "Microsoft YaHei UI", "Noto Serif SC", sans-serif',
+  fontFamily: '"PingFang SC", "Microsoft YaHei UI", sans-serif',
   fontWeight: 'normal',
   fontSize: 19,
   lineHeight: 1.85,

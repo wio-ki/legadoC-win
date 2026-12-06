@@ -481,6 +481,7 @@ onMounted(() => {
 
 .mod-topbar {
   position: relative;
+  z-index: 40;
   padding: 8px 14px;
   display: flex;
   align-items: center;
@@ -527,7 +528,9 @@ onMounted(() => {
   top: 52px;
   min-width: 184px;
   padding: 6px;
-  z-index: 60;
+  z-index: 80;
+  background: rgba(var(--lc-surface-rgb), 0.96);
+  box-shadow: var(--lc-shadow-md);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -557,6 +560,8 @@ onMounted(() => {
 }
 
 .cats-bar {
+  position: relative;
+  z-index: 10;
   padding: 10px 14px;
   display: flex;
   flex-direction: column;

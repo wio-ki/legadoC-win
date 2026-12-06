@@ -46,7 +46,12 @@ watch(
   },
 );
 
-const effectiveCover = computed(() => props.coverUrl || '');
+const effectiveCover = computed(() => {
+  const raw = (props.coverUrl || '').trim();
+  if (!raw) return '';
+  const idx = raw.indexOf(',{');
+  return idx > 0 ? raw.slice(0, idx).trim() : raw;
+});
 
 const mediaTag = computed(() => {
   if (props.mediaType === 1) return '有声';

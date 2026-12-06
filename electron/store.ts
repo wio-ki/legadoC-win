@@ -309,6 +309,15 @@ export class LegadoStore {
     }
   }
 
+  getChapterContentMtime(bookUrl: string, index: number): number {
+    const p = path.join(this.getBookCacheDir(bookUrl), 'content', `${index}.txt`);
+    try {
+      return fs.statSync(p).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }
+
   saveChapterContent(bookUrl: string, index: number, content: string) {
     const dir = path.join(this.getBookCacheDir(bookUrl), 'content');
     fs.mkdirSync(dir, { recursive: true });

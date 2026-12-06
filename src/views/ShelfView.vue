@@ -962,6 +962,8 @@ async function cacheNext50(book: Book) {
 }
 
 .shelf-header {
+  position: relative;
+  z-index: 40;
   padding: 10px 14px;
   display: flex;
   align-items: center;
@@ -1282,7 +1284,9 @@ async function cacheNext50(book: Book) {
   top: 42px;
   min-width: 196px;
   padding: 6px;
-  z-index: 70;
+  z-index: 80;
+  background: rgba(var(--lc-surface-rgb), 0.96);
+  box-shadow: var(--lc-shadow-md);
   display: flex;
   flex-direction: column;
   gap: 2px;

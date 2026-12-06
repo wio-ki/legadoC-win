@@ -109,7 +109,17 @@
           </div>
 
           <div v-if="detailTab === 'intro'" class="bi-intro-body">
-            <p class="bi-intro-text">{{ book.customIntro || book.intro || '暂无书籍简介' }}</p>
+            <div v-if="introActionButtons.length" class="bi-intro-actions">
+              <button
+                v-for="(btn, idx) in introActionButtons"
+                :key="idx"
+                class="lc-btn sm primary"
+                @click="runIntroAction(btn.action)"
+              >
+                {{ btn.label }}
+              </button>
+            </div>
+            <p class="bi-intro-text">{{ cleanIntroText || '暂无书籍简介' }}</p>
             <div v-if="loadingInfo" class="bi-loading-tip">正在同步最新详情与目录...</div>
           </div>
 
@@ -449,6 +459,52 @@ async function startReadingAt(chapterIdx: number) {
   store.openReader(book.value.bookUrl);
 }
 
+const rawIntroText = computed(() => book.value.customIntro || book.value.intro || '');
+
+const introActionButtons = computed(() => {
+  const raw = rawIntroText.value;
+  if (!raw) return [] as Array<{ label: string; action: string }>;
+  const buttons: Array<{ label: string; action: string }> = [];
+  const re = /<button[^>]*>([\s\S]*?)@onclick:([\s\S]*?)<\/button>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    const label = m[1].replace(/<[^>]+>/g, '').trim() || '查看';
+    const action = m[2].trim();
+    if (action) buttons.push({ label, action });
+  }
+  return buttons;
+});
+
+const cleanIntroText = computed(() => {
+  const raw = rawIntroText.value;
+  if (!raw) return '';
+  return raw
+    .replace(/<usehtml>([\s\S]*?)<\/usehtml>/gi, (_m, inner: string) =>
+      inner
+        .replace(/<button[^>]*>[\s\S]*?<\/button>/gi, '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<[^>]+>/g, ''),
+    )
+    .replace(/&lrm;/gi, '')
+    .replace(/^\s*\n+/g, '')
+    .trim();
+});
+
+async function runIntroAction(actionJs: string) {
+  if (!book.value.origin || book.value.origin === 'loc_book') return;
+  try {
+    const res = await window.legado.runSourceContentAction(book.value.origin, actionJs, {
+      bookUrl: book.value.bookUrl,
+      chapterIndex: book.value.durChapterIndex || 0,
+    });
+    if (!res.ok && res.error) {
+      store.toast(`操作失败: ${res.error}`, 'error');
+    }
+  } catch (e) {
+    store.toast(`操作失败: ${(e as Error).message}`, 'error');
+  }
+}
+
 async function doRefreshInfo() {
   moreOpen.value = false;
   if (isLocal.value) {
@@ -466,6 +522,12 @@ async function doRefreshInfo() {
     const updated = await window.legado.fetchBookInfo(book.value.bookUrl);
     book.value = { ...book.value, ...updated };
     chapters.value = await window.legado.refreshChapters(book.value.bookUrl);
+    // Re-read book from store so backend-updated book.type / mediaType (e.g. 短剧=video, 听书=audio, 漫画=image) is preserved!
+    const allAfter = await window.legado.getBooks();
+    const fresh = allAfter.find((b) => b.bookUrl === book.value.bookUrl);
+    if (fresh) {
+      book.value = { ...book.value, ...fresh };
+    }
     if (chapters.value.length) {
       book.value.totalChapterNum = chapters.value.length;
       book.value.latestChapterTitle =
@@ -679,12 +741,20 @@ onMounted(async () => {
 
 .bi-topbar {
   position: relative;
+  z-index: 40;
   height: 54px;
   padding: 0 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-shrink: 0;
+}
+
+.bi-intro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .bi-tb-left,
@@ -705,7 +775,9 @@ onMounted(async () => {
   top: 52px;
   min-width: 190px;
   padding: 6px;
-  z-index: 60;
+  z-index: 80;
+  background: rgba(var(--lc-surface-rgb), 0.96);
+  box-shadow: var(--lc-shadow-md);
   display: flex;
   flex-direction: column;
   gap: 2px;

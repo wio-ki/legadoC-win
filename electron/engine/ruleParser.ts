@@ -826,24 +826,108 @@ export function evaluateStringRule(content: string, rawRule: string | undefined,
   return list.join('\n').trim();
 }
 
+/**
+ * 扫描并替换 HTML 中的 `<img ...>` 标签：
+ * 同时兼容单引号内含未转义 `<svg>...</svg>`（含 `>`）与双引号内含嵌套 JSON 双引号（`src="url,{"click":"..."}"`）的阅读C 书源语法。
+ */
+export function replaceImgTags(
+  input: string,
+  replacer: (fullTag: string, attrs: string) => string,
+): string {
+  if (!input || !/<img\b/i.test(input)) return input;
+  let out = '';
+  let i = 0;
+  const len = input.length;
+
+  while (i < len) {
+    const lt = input.indexOf('<', i);
+    if (lt < 0) {
+      out += input.slice(i);
+      break;
+    }
+    if (
+      lt + 4 <= len &&
+      input.slice(lt, lt + 4).toLowerCase() === '<img' &&
+      (lt + 4 === len || /[\s/>]/.test(input[lt + 4]))
+    ) {
+      out += input.slice(i, lt);
+      let j = lt + 4;
+      let attrQuote: '' | '"' | "'" = '';
+      let braceDepth = 0;
+      let endIdx = -1;
+
+      while (j < len) {
+        const ch = input[j];
+        if (!attrQuote) {
+          if (ch === '"' || ch === "'") {
+            attrQuote = ch;
+          } else if (ch === '>') {
+            endIdx = j;
+            break;
+          }
+        } else {
+          if (ch === '{') {
+            braceDepth++;
+          } else if (ch === '}' && braceDepth > 0) {
+            braceDepth--;
+          } else if (ch === attrQuote && braceDepth === 0) {
+            // Check if next non-space token looks like end of tag (`>`, `/>`) or another attr (`name=`)
+            const after = input.slice(j + 1);
+            if (/^\s*(\/?>|[a-zA-Z_:][a-zA-Z0-9_.:-]*\s*=)/.test(after)) {
+              attrQuote = '';
+            }
+          } else if (ch === '>' && braceDepth === 0 && input[j - 1] === attrQuote) {
+            endIdx = j;
+            break;
+          }
+        }
+        j++;
+      }
+
+      if (endIdx < 0) {
+        // Fallback: find next `>`
+        endIdx = input.indexOf('>', lt + 4);
+      }
+      if (endIdx < 0) {
+        out += input.slice(lt);
+        break;
+      }
+
+      const fullTag = input.slice(lt, endIdx + 1);
+      const attrs = input.slice(lt + 4, endIdx).replace(/\/$/, '');
+      out += replacer(fullTag, attrs);
+      i = endIdx + 1;
+    } else {
+      out += input.slice(i, lt + 1);
+      i = lt + 1;
+    }
+  }
+  return out;
+}
+
 export function htmlToCleanText(html: string): string {
   if (!html) return '';
-  // Preserve inline images / review bubbles tags before converting <p>/<br>
+  // Preserve <usehtml>...</usehtml> and <img ...> markers FIRST so nested tags inside SVG data URLs aren't broken
+  const preserved: string[] = [];
   let text = html
     .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
-    .replace(/<(p|div|li|h[1-6])[^>]*>/gi, '');
+    .replace(/<style[\s\S]*?<\/style>/gi, '');
 
-  // Keep <img ...> and <usehtml>...</usehtml> markers intact for reader/review parser
-  const preserved: string[] = [];
-  text = text.replace(/<usehtml>[\s\S]*?<\/usehtml>|<img\b[^>]*>/gi, (m) => {
+  text = text.replace(/<usehtml>[\s\S]*?<\/usehtml>/gi, (m) => {
     const idx = preserved.push(m) - 1;
     return `__LEGADO_KEEP_${idx}__`;
   });
+  text = replaceImgTags(text, (fullTag) => {
+    const idx = preserved.push(fullTag) - 1;
+    return `__LEGADO_KEEP_${idx}__`;
+  });
 
-  text = text.replace(/<[^>]+>/g, '');
+  text = text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
+    .replace(/<(p|div|li|h[1-6])[^>]*>/gi, '')
+    .replace(/<[^>]+>/g, '');
+
   text = text
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')

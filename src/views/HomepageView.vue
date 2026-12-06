@@ -206,7 +206,10 @@ async function loadDraftCategories() {
     draftCategories.value = [];
     return;
   }
-  draftCategories.value = await window.legado.getExploreCategories(draftSourceUrl.value);
+  const all = await window.legado.getExploreCategories(draftSourceUrl.value);
+  draftCategories.value = all.filter(
+    (c) => (!c.type || c.type === 'link') && Boolean(c.url?.trim()) && !c.url.includes('{{java.'),
+  );
 }
 
 function syncDraftTitle() {

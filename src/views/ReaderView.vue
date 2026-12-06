@@ -4,6 +4,26 @@
     :class="{ 'is-dark-paper': isDarkReader, 'bubble-invert': store.settings.reviewBubbleInvert }"
     :style="rootStyle"
   >
+    <!-- 短剧 / 视频模式（1:1 复刻 Android VideoPlayerActivity + VideoPlay.kt） -->
+    <VideoPlayerView
+      v-if="isVideoMode"
+      :book="book"
+      :chapters="chapters"
+      :chapter-index="chapterIndex"
+      :video-url="chapterVideoUrl || ''"
+      :loading="loadingChapter"
+      :load-error="loadError"
+      :initial-pos-sec="book?.durChapterIndex === chapterIndex ? book?.durChapterPos : 0"
+      @exit="exitReader"
+      @open-book-info="openCurrentBookInfo"
+      @refresh-chapter="loadChapter(chapterIndex, true)"
+      @select-chapter="(idx) => loadChapter(idx)"
+      @prev-chapter="goPrevChapter"
+      @next-chapter="goNextChapter"
+      @progress="saveVideoProgress"
+    />
+
+    <template v-else>
     <!-- 阅读自定义背景图 -->
     <div
       v-if="readerBgImageUrl"
@@ -38,30 +58,41 @@
       @click.stop="togglePageBookmark"
     />
 
-    <!-- 有声书原生音频条（当书源直接返回音频流时） -->
-    <div v-if="chapterAudioUrl" class="audio-bar lc-glass-pill">
+    <!-- 有声书原生音频播放器（支持自动连播下一章 + 链接过期自动刷新） -->
+    <div v-if="chapterAudioUrl" class="audio-bar lc-glass-pill" @click.stop>
       <Headphones :size="16" />
-      <span>书源有声音频</span>
-      <audio :src="chapterAudioUrl" controls autoplay class="audio-el" />
-      <button class="lc-btn sm" @click="activeSheet = 'immersive'">沉浸页</button>
+      <span class="audio-label">{{ currentChapter?.title || '有声音频' }}</span>
+      <audio
+        ref="sourceAudioRef"
+        :src="chapterAudioUrl"
+        controls
+        autoplay
+        class="audio-el"
+        @ended="onSourceAudioEnded"
+        @error="onSourceAudioError"
+      />
+      <button class="lc-btn sm" :disabled="chapterIndex <= 0" @click="goPrevChapter">上一集</button>
+      <button class="lc-btn sm" :disabled="chapterIndex >= chapters.length - 1" @click="goNextChapter">下一集</button>
+      <button class="lc-btn sm" @click="loadChapter(chapterIndex, true)">刷新</button>
     </div>
 
     <!-- 阅读主舞台（包含主视口 + 1:1 AutoPager 连续滚动下一页卷帘覆绘层） -->
     <div ref="stageRef" class="rd-stage">
-      <!-- 主正文视口（覆盖/微读/滑动/仿真/无动画 = 左右分页翻页；滚动 = 上下滚动翻页） -->
+      <!-- 主正文视口（覆盖/微读/滑动/仿真/无动画 = 左右分页翻页；滚动/漫画 = 上下滚动翻页） -->
       <main
         ref="scrollRef"
         class="rd-viewport"
         :class="[
           isScrollPageMode ? 'mode-scroll lc-scroll' : 'mode-paged',
           isDoublePage ? 'mode-double' : '',
+          isMangaMode ? 'mode-manga' : '',
         ]"
         @wheel="onViewportWheel"
         @click="onCanvasClick"
         @mouseup="onTextSelection"
       >
         <article ref="articleRef" class="rd-article" :style="articleStyle">
-          <h1 class="rd-title">{{ displayTitle }}</h1>
+          <h1 v-if="!isMangaMode" class="rd-title">{{ displayTitle }}</h1>
 
           <div v-if="loadingChapter" class="rd-loading">正在加载章节正文...</div>
           <div v-else-if="loadError" class="rd-error">
@@ -83,32 +114,50 @@
               :class="{
                 'tts-active': tts.currentIndex.value === p.index,
                 'find-flash': highlightedParaIndex === p.index,
+                'manga-item': isMangaMode,
               }"
-              :style="{ marginBottom: `${store.settings.paragraphSpacing}px` }"
+              :style="isMangaMode ? undefined : { marginBottom: `${store.settings.paragraphSpacing}px` }"
             >
-              <div v-if="p.images.length" class="rd-img-group">
-                <img
-                  v-for="(src, idx) in p.images"
-                  :key="idx"
-                  :src="src"
-                  class="rd-content-img"
-                  loading="lazy"
-                  alt=""
-                  @click.stop="openLightbox(src)"
-                />
+              <div v-if="paragraphImages(p).length" class="rd-img-group" :class="{ 'manga-imgs': isMangaMode }">
+                <template v-for="(img, idx) in paragraphImages(p)" :key="idx">
+                  <div
+                    v-if="img.kind !== 'normal'"
+                    class="rd-rich-card"
+                    :class="`kind-${img.kind}`"
+                    :title="img.alt || '点击查看评论详情'"
+                    @click.stop="onContentImageClick(img)"
+                  >
+                    <img
+                      :src="img.src"
+                      class="rd-rich-img"
+                      :alt="img.alt || ''"
+                      @load="recalcPagination"
+                    />
+                  </div>
+                  <img
+                    v-else
+                    :src="img.src"
+                    class="rd-content-img"
+                    :class="{ 'manga-img': isMangaMode }"
+                    :loading="isMangaMode ? 'lazy' : 'eager'"
+                    :alt="img.alt || ''"
+                    @load="recalcPagination"
+                    @click.stop="onContentImageClick(img)"
+                  />
+                </template>
               </div>
 
               <p v-if="p.text" class="rd-para" :style="paraStyle">
                 <span v-html="renderHighlightedText(p.text)" />
                 <button
-                  v-if="store.settings.showReviewBubbles"
+                  v-if="shouldShowBubble(p)"
                   class="review-bubble-btn"
-                  :class="{ zero: getBubbleCount(p) === 0 }"
-                  :title="getBubbleCount(p) > 0 ? `查看 ${getBubbleCount(p)} 条段评` : '添加段评'"
-                  @click.stop="openReviewForParagraph(p)"
+                  :class="{ zero: getBubbleCount(p) === 0, 'has-remote': p.bubbles.length > 0 }"
+                  :title="getBubbleCount(p) > 0 ? `查看 ${getBubbleLabel(p)} 条段评` : '添加段评'"
+                  @click.stop="onParagraphBubbleClick(p)"
                 >
                   <MessageSquare :size="11" />
-                  <span>{{ getBubbleCount(p) }}</span>
+                  <span>{{ getBubbleLabel(p) }}</span>
                 </button>
               </p>
 
@@ -192,18 +241,24 @@
               class="rd-para-wrap"
               :style="{ marginBottom: `${store.settings.paragraphSpacing}px` }"
             >
-              <div v-if="p.images.length" class="rd-img-group">
-                <img v-for="(src, idx) in p.images" :key="idx" :src="src" class="rd-content-img" alt="" />
+              <div v-if="paragraphImages(p).length" class="rd-img-group">
+                <img
+                  v-for="(img, idx) in paragraphImages(p)"
+                  :key="idx"
+                  :src="img.src"
+                  :class="img.kind !== 'normal' ? 'rd-rich-img' : 'rd-content-img'"
+                  alt=""
+                />
               </div>
               <p v-if="p.text" class="rd-para" :style="paraStyle">
                 <span v-html="renderHighlightedText(p.text)" />
                 <span
-                  v-if="store.settings.showReviewBubbles"
+                  v-if="shouldShowBubble(p)"
                   class="review-bubble-btn"
-                  :class="{ zero: getBubbleCount(p) === 0 }"
+                  :class="{ zero: getBubbleCount(p) === 0, 'has-remote': p.bubbles.length > 0 }"
                 >
                   <MessageSquare :size="11" />
-                  <span>{{ getBubbleCount(p) }}</span>
+                  <span>{{ getBubbleLabel(p) }}</span>
                 </span>
               </p>
             </div>
@@ -334,21 +389,26 @@
       @open-tts-setting="openTtsSettings"
     />
 
-    <!-- 4. 沉浸听书页（docs/14.png 1:1） -->
+    <!-- 4. 沉浸听书页 & 原生有声书全屏播放器（1:1 复刻 docs/14.png & AudioPlayActivity） -->
     <ImmersiveAudioView
-      v-if="activeSheet === 'immersive'"
+      v-if="activeSheet === 'immersive' || isSourceAudioBookMode"
       :book="book"
-      :chapter-title="currentChapter?.title || ''"
+      :chapter-title="displayTitle"
       :paragraphs="paragraphs"
       :playing="tts.playing.value"
       :paused="tts.paused.value"
       :current-paragraph="tts.currentIndex.value"
       :current-speaker="tts.currentSpeaker.value"
       :remaining-timer-sec="tts.remainingTimerSec.value"
-      @close="activeSheet = null"
+      :source-audio-url="chapterAudioUrl"
+      @close="isSourceAudioBookMode ? exitReader() : (activeSheet = null)"
       @open-aloud-sheet="activeSheet = 'aloud'"
+      @open-book-info="openCurrentBookInfo"
+      @refresh-chapter="loadChapter(chapterIndex, true)"
+      @prev-chapter="goPrevChapter"
+      @next-chapter="goNextChapter"
       @seek-paragraph="(idx) => tts.jumpTo(idx)"
-      @open-review="(p) => openReviewForParagraph(p)"
+      @open-review="(p) => onParagraphBubbleClick(p)"
       @toggle-play="onToggleTtsPlay"
       @prev-sentence="tts.jumpParagraph(-1)"
       @next-sentence="tts.jumpParagraph(1)"
@@ -356,6 +416,8 @@
       @cycle-rate="cycleTtsRate"
       @cache-tts="cacheCurrentTts"
       @open-toc="openTocSheet('toc')"
+      @source-audio-ended="onSourceAudioEnded"
+      @source-audio-error="onSourceAudioError"
     />
 
     <!-- 5. 阅读界面设置（ReadStyleDialog 三 Tab 1:1） -->
@@ -501,10 +563,46 @@
       </div>
     </aside>
 
-    <!-- 图片点击放大 Lightbox（对齐 docs/8.png） -->
-    <div v-if="lightboxSrc" class="lightbox-mask" @click="lightboxSrc = ''">
-      <img :src="lightboxSrc" class="lightbox-img" alt="" @click.stop />
-      <button class="lightbox-close" @click="lightboxSrc = ''">
+    <!-- 图片点击放大 Lightbox（1:1 对齐 docs/8.png：支持滚轮缩放 / 倍率调节 / 多图左右翻页） -->
+    <div
+      v-if="lightboxSrc"
+      class="lightbox-mask"
+      @click="closeLightbox"
+      @wheel.prevent="onLightboxWheel"
+    >
+      <img
+        :src="lightboxSrc"
+        class="lightbox-img"
+        :style="{ transform: `scale(${lightboxZoom})` }"
+        alt=""
+        @click.stop
+      />
+      <button
+        v-if="lightboxList.length > 1"
+        class="lightbox-nav prev"
+        title="上一张 (←)"
+        @click.stop="stepLightbox(-1)"
+      >
+        ‹
+      </button>
+      <button
+        v-if="lightboxList.length > 1"
+        class="lightbox-nav next"
+        title="下一张 (→)"
+        @click.stop="stepLightbox(1)"
+      >
+        ›
+      </button>
+      <div class="lightbox-tools" @click.stop>
+        <button class="lb-tool-btn" @click="lightboxZoom = Math.max(0.5, +(lightboxZoom - 0.25).toFixed(2))">-</button>
+        <span class="lb-zoom-val">{{ Math.round(lightboxZoom * 100) }}%</span>
+        <button class="lb-tool-btn" @click="lightboxZoom = Math.min(4, +(lightboxZoom + 0.25).toFixed(2))">+</button>
+        <button class="lb-tool-btn" @click="lightboxZoom = 1">1:1</button>
+        <span v-if="lightboxList.length > 1" class="lb-counter">
+          {{ lightboxIndex + 1 }} / {{ lightboxList.length }}
+        </span>
+      </div>
+      <button class="lightbox-close" @click="closeLightbox">
         <X :size="22" />
       </button>
     </div>
@@ -651,11 +749,13 @@
       :source="currentBookSource"
       @logged-in="loadChapter(chapterIndex, true)"
     />
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import * as OpenCC from 'opencc-js';
 import { Headphones, MessageSquare, Pause, Play, X } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
 import { DICT_SEARCH_ENGINES } from '../../shared/defaults';
@@ -668,6 +768,7 @@ import type {
   BookTtsVoiceBinding,
   PendingReviewComment,
   ReviewCommentItem,
+  RichContentImage,
   SearchResultBook,
 } from '../../shared/types';
 import type { ParsedChapterParagraphDto } from '../../shared/ipcApi';
@@ -682,6 +783,7 @@ import ImmersiveAudioView from '@/components/reader/ImmersiveAudioView.vue';
 import ReadStyleSheet from '@/components/reader/ReadStyleSheet.vue';
 import MoreConfigSheet from '@/components/reader/MoreConfigSheet.vue';
 import TocBookmarkSheet from '@/components/reader/TocBookmarkSheet.vue';
+import VideoPlayerView from '@/components/reader/VideoPlayerView.vue';
 
 type ActiveSheet =
   | null
@@ -719,6 +821,9 @@ const nextChapterPreload = ref<{
   audioUrl?: string;
 } | null>(null);
 const chapterAudioUrl = ref<string | undefined>(undefined);
+const chapterVideoUrl = ref<string | undefined>(undefined);
+const sourceAudioRef = ref<HTMLAudioElement | null>(null);
+let audioAutoRefreshedUrl = '';
 const loadingChapter = ref(false);
 const loadError = ref('');
 
@@ -776,6 +881,41 @@ const editContentOpen = ref(false);
 const editContentText = ref('');
 const sourceLoginOpen = ref(false);
 const lightboxSrc = ref('');
+const lightboxZoom = ref(1);
+const lightboxIndex = ref(0);
+const lightboxList = computed(() => {
+  const out: string[] = [];
+  for (const p of paragraphs.value) {
+    for (const img of paragraphImages(p)) {
+      if (img.kind === 'normal' && img.src) out.push(img.src);
+    }
+  }
+  for (const ill of illustrations.value) {
+    for (const src of ill.images) out.push(src);
+  }
+  return out;
+});
+
+// Lazy Chinese S2T / T2S converters (1:1 ReadStyleDialog 简繁转换)
+let cachedT2S: ((s: string) => string) | null = null;
+let cachedS2T: ((s: string) => string) | null = null;
+function convertChinese(text: string): string {
+  const mode = store.settings.chineseConverter;
+  if (!text || !mode || mode === 'none') return text;
+  try {
+    if (mode === 't2s') {
+      if (!cachedT2S) cachedT2S = OpenCC.Converter({ from: 'tw', to: 'cn' });
+      return cachedT2S(text);
+    }
+    if (mode === 's2t') {
+      if (!cachedS2T) cachedS2T = OpenCC.Converter({ from: 'cn', to: 'tw' });
+      return cachedS2T(text);
+    }
+  } catch {
+    // ignore converter error
+  }
+  return text;
+}
 
 // Selection floating menu
 const selectionMenu = reactive({ visible: false, x: 0, y: 0, text: '' });
@@ -787,7 +927,7 @@ function setParaRef(idx: number, el: HTMLElement | null) {
 }
 
 const currentChapter = computed(() => chapters.value[chapterIndex.value] || null);
-const displayTitle = computed(() => currentChapter.value?.title || book.value?.name || '');
+const displayTitle = computed(() => convertChinese(currentChapter.value?.title || book.value?.name || ''));
 
 const isDarkReader = computed(() => {
   if (store.settings.readerCustomBgColor) {
@@ -816,8 +956,13 @@ const rootStyle = computed(() => ({
   '--rd-accent': store.settings.readerCustomAccentColor || readerTheme.value.accent,
 }));
 
-// 1:1 对齐 ReadView.kt: isScroll = (pageAnim == scroll)；其余翻页动画全为左右分页
-const isScrollPageMode = computed(() => store.settings.pageAnim === 'scroll');
+// 1:1 对齐 ReadView.kt: isScroll = (pageAnim == scroll)；漫画自动切换上下连续滚动；短剧切换原生视频播放器；有声书切沉浸听书页
+const isVideoMode = computed(() => Boolean(chapterVideoUrl.value) || book.value?.mediaType === 3);
+const isSourceAudioBookMode = computed(
+  () => !isVideoMode.value && Boolean(chapterAudioUrl.value) && (book.value?.mediaType === 1 || paragraphs.value.length === 0),
+);
+const isMangaMode = computed(() => !isVideoMode.value && !isSourceAudioBookMode.value && book.value?.mediaType === 2);
+const isScrollPageMode = computed(() => isMangaMode.value || store.settings.pageAnim === 'scroll');
 const isDoublePage = computed(() => !isScrollPageMode.value && Boolean(store.settings.doublePageHorizontal));
 
 const isCurtainCrossingChapter = computed(
@@ -874,6 +1019,15 @@ function buildPagedArticleStyle(pageIndex: number, disableAnim: boolean): Record
   }
 
   if (isScrollPageMode.value) {
+    if (isMangaMode.value) {
+      return {
+        paddingTop: '0px',
+        paddingBottom: '24px',
+        paddingLeft: '0px',
+        paddingRight: '0px',
+        maxWidth: '920px',
+      };
+    }
     base.paddingLeft = `${padLeft}px`;
     base.paddingRight = `${padRight}px`;
     base.maxWidth = `${s.pageWidth}px`;
@@ -1066,11 +1220,11 @@ const tts = useTtsPlayer({
 
 // ==================== Pagination & Navigation ====================
 function recalcPagination() {
-  nextTick(() => {
+  const measure = () => {
     if (scrollRef.value && scrollRef.value.clientWidth > 0) {
       viewportW.value = scrollRef.value.clientWidth;
     }
-    if (isScrollPageMode.value || !scrollRef.value || !articleRef.value) {
+    if (isScrollPageMode.value || !scrollRef.value || !articleRef.value || loadingChapter.value) {
       totalPages.value = 1;
       currentPage.value = 0;
       return;
@@ -1079,6 +1233,10 @@ function recalcPagination() {
     const totalW = articleRef.value.scrollWidth;
     totalPages.value = Math.max(1, Math.ceil((totalW - 8) / pageBoxW));
     if (currentPage.value >= totalPages.value) currentPage.value = totalPages.value - 1;
+  };
+  nextTick(() => {
+    measure();
+    requestAnimationFrame(measure);
   });
 }
 
@@ -1094,7 +1252,10 @@ watch(
     store.settings.readerPaddingRight,
     store.settings.readerPaddingTop,
     store.settings.readerPaddingBottom,
+    store.settings.chineseConverter,
     viewportW.value,
+    loadingChapter.value,
+    paragraphs.value.length,
   ],
   () => recalcPagination(),
 );
@@ -1211,6 +1372,7 @@ async function initReader() {
   if (list.length === 0 && book.value.origin !== 'loc_book') {
     try {
       list = await window.legado.refreshChapters(book.value.bookUrl);
+      await store.reloadBooks();
     } catch (e) {
       loadError.value = `加载目录失败：${(e as Error).message}`;
     }
@@ -1235,27 +1397,92 @@ async function loadChapter(idx: number, force = false) {
     const res = await window.legado.getChapterContent(book.value.bookUrl, idx, force);
     paragraphs.value = res.paragraphs;
     chapterAudioUrl.value = res.audioUrl;
+    chapterVideoUrl.value = res.videoUrl;
+    audioAutoRefreshedUrl = '';
+    if (res.updatedBook) {
+      await store.reloadBooks();
+    }
     illustrations.value = await window.legado.getIllustrations(book.value.bookUrl, idx);
     if (scrollRef.value) scrollRef.value.scrollTop = 0;
     nextChapterPreload.value = null;
+    // Set loadingChapter = false BEFORE measuring pagination so paragraphs are mounted in DOM!
+    loadingChapter.value = false;
     recalcPagination();
-    void preloadNextChapter(idx + 1);
+    if (!res.videoUrl && book.value.mediaType !== 3) {
+      void preloadNextChapter(idx + 1);
+    }
     cachedChapterIndices.value = await window.legado.getCachedChapterIndices(book.value.bookUrl);
 
     const ch = chapters.value[idx];
+    const latestBook = res.updatedBook || book.value;
     await window.legado.saveBook({
-      ...book.value,
+      ...latestBook,
       durChapterIndex: idx,
       durChapterTitle: ch?.title || '',
       durChapterTime: Date.now(),
       totalChapterNum: chapters.value.length,
     });
-    await window.legado.addReadTime(book.value.name, book.value.author, 0, res.cleanText.length, 1);
+    await window.legado.addReadTime(latestBook.name, latestBook.author, 0, res.cleanText.length, 1);
     await store.reloadBooks();
+    if (store.settings.autoSyncProgress && store.settings.webdavUrl) {
+      window.legado.syncBookProgressToWebDav(latestBook.bookUrl).catch(() => undefined);
+    }
   } catch (e) {
     loadError.value = `章节正文加载失败：${(e as Error).message}`;
+    loadingChapter.value = false;
+    // 1:1 MoreConfigDialog 自动换源：正文加载失败时自动尝试搜索可用备源
+    if (store.settings.autoChangeSource && book.value && book.value.origin !== 'loc_book') {
+      void tryAutoChangeSource();
+    }
   } finally {
     loadingChapter.value = false;
+  }
+}
+
+let autoChangeAttemptedFor = '';
+async function tryAutoChangeSource() {
+  if (!book.value) return;
+  const key = `${book.value.bookUrl}#${chapterIndex.value}`;
+  if (autoChangeAttemptedFor === key) return;
+  autoChangeAttemptedFor = key;
+  try {
+    const list = await window.legado.searchBooks(book.value.name);
+    const flat: SearchResultBook[] = [];
+    for (const item of list) {
+      if (item.origins?.length) flat.push(...item.origins);
+      else flat.push(item);
+    }
+    const alt = flat.find((x) => x.origin !== book.value?.origin);
+    if (alt) {
+      store.toast(`当前书源加载失败，正在自动换源至「${alt.originName}」...`);
+      await applyNewSource(alt);
+    }
+  } catch {
+    // ignore auto change error
+  }
+}
+
+async function saveVideoProgress(seconds: number) {
+  if (!book.value) return;
+  await window.legado.saveBook({
+    ...book.value,
+    durChapterIndex: chapterIndex.value,
+    durChapterPos: seconds,
+    durChapterTime: Date.now(),
+  });
+}
+
+function onSourceAudioEnded() {
+  if (chapterIndex.value < chapters.value.length - 1) {
+    void goNextChapter();
+  }
+}
+
+function onSourceAudioError() {
+  if (chapterAudioUrl.value && audioAutoRefreshedUrl !== chapterAudioUrl.value) {
+    audioAutoRefreshedUrl = chapterAudioUrl.value;
+    store.toast('音频链接可能已过期，正在自动刷新...');
+    void loadChapter(chapterIndex.value, true);
   }
 }
 
@@ -1365,6 +1592,9 @@ async function cacheNextChapters() {
   store.toast(`正在后台缓存第 ${chapterIndex.value + 1} ~ ${end + 1} 章...`);
   const res = await window.legado.cacheChaptersBatch(book.value.bookUrl, chapterIndex.value, end);
   cachedChapterIndices.value = await window.legado.getCachedChapterIndices(book.value.bookUrl);
+  if (store.settings.autoDownloadReviews) {
+    void window.legado.cacheChapterReviews(book.value.bookUrl, chapterIndex.value, Math.min(end, chapterIndex.value + 10));
+  }
   store.toast(`缓存完成：成功 ${res.done} 章，失败 ${res.failed} 章`, 'success');
 }
 
@@ -1519,7 +1749,25 @@ function escapeHtml(s: string) {
 }
 
 function renderHighlightedText(text: string): string {
-  let html = escapeHtml(text);
+  const converted = convertChinese(text);
+  let html = escapeHtml(converted);
+
+  // 1. Render saved chapter text bookmarks (1:1 Android docs/5.png 划线标注)
+  const textBookmarks = bookmarks.value.filter(
+    (b) => !b.isPageBookmark && b.chapterIndex === chapterIndex.value && b.bookText?.trim(),
+  );
+  for (const bm of textBookmarks) {
+    const snippet = escapeHtml(convertChinese(bm.bookText.trim()));
+    if (!snippet || !html.includes(snippet)) continue;
+    const color = bm.color || '#0A84FF';
+    const noteAttr = bm.content ? ` title="笔记：${escapeHtml(bm.content)}"` : ' title="已标注书签"';
+    html = html.replace(
+      snippet,
+      `<mark class="rd-bm-mark" style="background:color-mix(in srgb, ${color} 18%, transparent);border-bottom:2px solid ${color};border-radius:3px;padding:0 2px"${noteAttr}>${snippet}</mark>`,
+    );
+  }
+
+  // 2. Render user highlight rules (阅读NG / Max 高亮规则)
   for (const rule of store.highlightRules.filter((r) => r.enabled && r.pattern)) {
     if (rule.scope && book.value && !rule.scope.includes(book.value.name)) continue;
     try {
@@ -1570,13 +1818,78 @@ async function jumpToSearchMatch(m: { chapterIndex: number; paragraphIndex: numb
   }, 3000);
 }
 
-// ==================== Reviews ====================
+// ==================== Reviews & Rich Images (段评 / 神评 / 本章说 / 小说内图片) ====================
+function paragraphImages(p: ParsedChapterParagraphDto): RichContentImage[] {
+  if (p.richImages && p.richImages.length > 0) return p.richImages;
+  return (p.images || []).map((src) => ({ src, kind: 'normal' as const }));
+}
+
+async function onContentImageClick(img: RichContentImage) {
+  if (img.kind !== 'normal' && img.clickJs && book.value && book.value.origin !== 'loc_book') {
+    try {
+      const res = await window.legado.runSourceContentAction(book.value.origin, img.clickJs, {
+        bookUrl: book.value.bookUrl,
+        chapterIndex: chapterIndex.value,
+      });
+      if (!res.ok && res.error) {
+        store.toast(`打开失败: ${res.error}`, 'error');
+      }
+      return;
+    } catch (e) {
+      store.toast(`打开失败: ${(e as Error).message}`, 'error');
+      return;
+    }
+  }
+  if (img.kind !== 'normal' && img.clickUrl) {
+    void window.legado.openSourceLoginBrowser(img.clickUrl, img.alt || '本章说');
+    return;
+  }
+  openLightbox(img.src);
+}
+
+const chapterHasRemoteBubbles = computed(() => paragraphs.value.some((p) => p.bubbles.length > 0));
+
+function shouldShowBubble(p: ParsedChapterParagraphDto): boolean {
+  // Source-injected 段评 bubbles (e.g. 光遇聚合/番茄/七猫) are part of chapter content — always show them 1:1 like Android!
+  if (p.bubbles.length > 0) return true;
+  const localCount = pendingReviews.value.filter(
+    (r) => r.chapterIndex === chapterIndex.value && r.paragraphIndex === p.index,
+  ).length;
+  if (localCount > 0) return true;
+  // 0-comment add-review buttons follow user's showReviewBubbles toggle when source didn't inject remote bubbles
+  return Boolean(store.settings.showReviewBubbles) && !chapterHasRemoteBubbles.value;
+}
+
 function getBubbleCount(p: ParsedChapterParagraphDto): number {
   const remote = p.bubbles.reduce((acc, b) => acc + (b.count || 0), 0);
   const local = pendingReviews.value.filter(
     (r) => r.chapterIndex === chapterIndex.value && r.paragraphIndex === p.index,
   ).length;
   return remote + local;
+}
+
+function getBubbleLabel(p: ParsedChapterParagraphDto): string {
+  const firstLabel = p.bubbles.find((b) => b.label)?.label;
+  if (firstLabel) return firstLabel;
+  const cnt = getBubbleCount(p);
+  return cnt > 99 ? '99+' : String(cnt);
+}
+
+async function onParagraphBubbleClick(p: ParsedChapterParagraphDto) {
+  const bubble = p.bubbles[0];
+  if (bubble?.clickJs && book.value && book.value.origin !== 'loc_book') {
+    try {
+      const res = await window.legado.runSourceContentAction(book.value.origin, bubble.clickJs, {
+        bookUrl: book.value.bookUrl,
+        chapterIndex: chapterIndex.value,
+      });
+      if (res.ok) return;
+      store.toast(`段评脚本执行失败，已切换本地视图: ${res.error || ''}`, 'error');
+    } catch (e) {
+      store.toast(`段评打开失败: ${(e as Error).message}`, 'error');
+    }
+  }
+  await openReviewForParagraph(p);
 }
 
 async function openReviewForParagraph(p: ParsedChapterParagraphDto) {
@@ -1853,6 +2166,27 @@ async function removeIllustration(id: string) {
 
 function openLightbox(src: string) {
   lightboxSrc.value = src;
+  lightboxZoom.value = 1;
+  const idx = lightboxList.value.indexOf(src);
+  lightboxIndex.value = idx >= 0 ? idx : 0;
+}
+
+function closeLightbox() {
+  lightboxSrc.value = '';
+  lightboxZoom.value = 1;
+}
+
+function stepLightbox(delta: number) {
+  if (lightboxList.value.length <= 1) return;
+  const next = (lightboxIndex.value + delta + lightboxList.value.length) % lightboxList.value.length;
+  lightboxIndex.value = next;
+  lightboxSrc.value = lightboxList.value[next];
+  lightboxZoom.value = 1;
+}
+
+function onLightboxWheel(ev: WheelEvent) {
+  const delta = ev.deltaY < 0 ? 0.2 : -0.2;
+  lightboxZoom.value = Math.max(0.5, Math.min(4, +(lightboxZoom.value + delta).toFixed(2)));
 }
 
 function onTextSelection(ev: MouseEvent) {
@@ -1964,10 +2298,16 @@ function exitReader() {
 }
 
 function onKeyDown(ev: KeyboardEvent) {
+  if (isVideoMode.value) return;
   if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
+  if (lightboxSrc.value) {
+    if (ev.key === 'Escape') closeLightbox();
+    else if (ev.key === 'ArrowRight') stepLightbox(1);
+    else if (ev.key === 'ArrowLeft') stepLightbox(-1);
+    return;
+  }
   if (ev.key === 'Escape') {
-    if (lightboxSrc.value) lightboxSrc.value = '';
-    else if (activeSheet.value) activeSheet.value = null;
+    if (activeSheet.value) activeSheet.value = null;
     else exitReader();
   } else if (ev.key === 'ArrowRight' || ev.key === ' ' || ev.key === 'PageDown') {
     ev.preventDefault();
@@ -2030,7 +2370,19 @@ onMounted(() => {
   });
 });
 
+watch(
+  () => store.settings.keepScreenOn,
+  (flag) => {
+    void window.legado.setKeepScreenOn(Boolean(flag));
+  },
+  { immediate: true },
+);
+
 onBeforeUnmount(() => {
+  void window.legado.setKeepScreenOn(false);
+  if (book.value && store.settings.autoSyncProgress && store.settings.webdavUrl) {
+    window.legado.syncBookProgressToWebDav(book.value.bookUrl).catch(() => undefined);
+  }
   window.removeEventListener('keydown', onKeyDown);
   window.removeEventListener('resize', recalcPagination);
   resizeObs?.disconnect();
@@ -2096,9 +2448,8 @@ onBeforeUnmount(() => {
   position: absolute;
   left: 0;
   right: 0;
-  height: 1.5px;
-  background: var(--rd-accent);
-  box-shadow: 0 0 6px var(--rd-accent);
+  height: 1px;
+  background: color-mix(in srgb, var(--rd-sub) 36%, transparent);
   z-index: 25;
   pointer-events: none;
 }
@@ -2244,6 +2595,17 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   margin: 12px 0;
+  break-inside: avoid;
+}
+
+.rd-img-group.manga-imgs {
+  margin: 0;
+  gap: 0;
+}
+
+.rd-para-wrap.manga-item {
+  margin-bottom: 0;
+  border-radius: 0;
 }
 
 .rd-content-img {
@@ -2251,6 +2613,46 @@ onBeforeUnmount(() => {
   max-height: 76vh;
   border-radius: 8px;
   cursor: zoom-in;
+  display: block;
+}
+
+.rd-content-img.manga-img {
+  width: 100%;
+  max-height: none;
+  border-radius: 0;
+  cursor: default;
+}
+
+.rd-rich-card {
+  width: 100%;
+  max-width: 680px;
+  border-radius: 12px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+  break-inside: avoid;
+}
+
+.rd-rich-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+}
+
+.rd-rich-img {
+  max-width: 100%;
+  max-height: 74vh;
+  width: auto;
+  height: auto;
+  margin: 0 auto;
+  display: block;
+}
+
+.audio-label {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
 }
 
 .review-bubble-btn {
@@ -2618,9 +3020,74 @@ onBeforeUnmount(() => {
 
 .lightbox-img {
   max-width: 92vw;
-  max-height: 90vh;
+  max-height: 86vh;
   border-radius: 10px;
   object-fit: contain;
+  transition: transform 0.14s ease;
+}
+
+.lightbox-nav {
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 64px;
+  border-radius: 12px;
+  border: none;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 30px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lightbox-nav:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.lightbox-nav.prev {
+  left: 20px;
+}
+
+.lightbox-nav.next {
+  right: 20px;
+}
+
+.lightbox-tools {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.82);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.lb-tool-btn {
+  border: none;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.lb-tool-btn:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.lb-zoom-val,
+.lb-counter {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.9;
 }
 
 .lightbox-close {

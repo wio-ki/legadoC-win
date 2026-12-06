@@ -1,22 +1,24 @@
 // 阅读C Windows 桌面版 — 与 CCSSNE/legadoC 对齐的完整数据模型
 
 export const BookType = {
+  video: 4,
   text: 8,
+  updateError: 16,
   audio: 32,
   image: 64,
   webFile: 128,
   local: 256,
-  video: 512,
-  updateError: 2,
+  archive: 512,
+  notShelf: 1024,
 } as const;
 
 /** 0=文本, 1=音频, 2=图片/漫画, 3=视频, 4=文件 */
 export type MediaType = 0 | 1 | 2 | 3 | 4;
 
 export function mediaTypeFromBookType(type: number): MediaType {
+  if ((type & BookType.video) !== 0) return 3;
   if ((type & BookType.audio) !== 0) return 1;
   if ((type & BookType.image) !== 0) return 2;
-  if ((type & BookType.video) !== 0) return 3;
   if ((type & BookType.webFile) !== 0) return 4;
   return 0;
 }
@@ -378,11 +380,24 @@ export interface BookIllustration {
 
 // ==================== 评论系统 ====================
 
+export interface RichContentImage {
+  src: string;
+  clickJs?: string;
+  clickUrl?: string;
+  style?: string;
+  kind: 'normal' | 'god' | 'chapter_review' | 'action';
+  headers?: Record<string, string>;
+  alt?: string;
+}
+
 export interface ReviewBubble {
   id: string;
   paragraphIndex: number;
   count: number;
   clickUrl?: string;
+  clickJs?: string;
+  svgSrc?: string;
+  label?: string;
   rawHtml?: string;
   sourceBookUrl?: string;
   sourceChapterUrl?: string;

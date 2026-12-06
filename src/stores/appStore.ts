@@ -153,6 +153,8 @@ export const useAppStore = defineStore('app', () => {
     root.style.setProperty('--lc-glass-blur', `${blurPx}px`);
     root.style.setProperty('--lc-dialog-blur', `${dialogBlurPx}px`);
     root.style.setProperty('--lc-bar-alpha', Math.max(0.42, surfaceAlpha - 0.06).toFixed(2));
+    const panelAlpha = Math.max(0.35, Math.min(1, (settings.value.readerPanelAlpha ?? 90) / 100));
+    root.style.setProperty('--rd-panel-alpha', panelAlpha.toFixed(2));
   }
 
   function toast(text: string, kind: ToastItem['kind'] = 'info', duration = 2600) {

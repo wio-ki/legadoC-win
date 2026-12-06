@@ -1,3 +1,4 @@
+import vm from 'node:vm';
 import type {
   AudioTextFusionMeta,
   AudioTextOverlayInsertion,
@@ -6,6 +7,7 @@ import type {
   BookSource,
   ReplaceRule,
   ReviewBubble,
+  RichContentImage,
   SearchResultBook,
 } from '../../shared/types';
 import { BookType, mediaTypeFromBookType } from '../../shared/types';
@@ -16,14 +18,198 @@ import {
   evaluateStringRule,
   executeNetworkRequest,
   htmlToCleanText,
+  replaceImgTags,
   resolveUrl,
   type RuleContext,
 } from './ruleParser';
-import { fetchWithWebView } from './webViewFetcher';
+import { fetchWithWebView, registerMediaHeaders } from './webViewFetcher';
 import { LegadoJsRuntime, type JsExecutionOutcome } from './legadoJsRuntime';
 import type { BrowserWindow } from 'electron';
 import type { LegadoStore } from '../store';
 import log from '../logger';
+
+const MEDIA_URL_CACHE_TTL_MS = 20 * 60 * 1000; // 20 min TTL for signed video/audio CDN URLs
+
+interface ParsedLegadoUrlOptions {
+  url: string;
+  options: {
+    click?: string;
+    js?: string;
+    style?: string;
+    type?: string;
+    count?: number;
+    headers?: Record<string, string>;
+  };
+}
+
+/**
+ * 1:1 兼容阅读C / Gson lenient 模式解析 `url,{...}` 尾缀参数：
+ * 同时支持标准双引号 JSON、单引号属性（如 `{'type':'qtbzs',"click":"showCmt(...)",'style':'FULL'}`）与非引号 key。
+ */
+export function parseLegadoUrlAndOptions(raw: string): ParsedLegadoUrlOptions {
+  const input = (raw || '').trim();
+  if (!input) return { url: '', options: {} };
+  if (!input.endsWith('}')) return { url: input, options: {} };
+
+  // Find matching opening `{` for the trailing `}` while respecting string quotes
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let braceStart = -1;
+  for (let i = input.length - 1; i >= 0; i--) {
+    const ch = input[i];
+    const prev = i > 0 ? input[i - 1] : '';
+    if (prev === '\\') continue;
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble) continue;
+    if (ch === '}') depth++;
+    else if (ch === '{') {
+      depth--;
+      if (depth === 0) {
+        braceStart = i;
+        break;
+      }
+    }
+  }
+
+  if (braceStart <= 0) return { url: input, options: {} };
+  // Expect a comma right before `{` (optional whitespace)
+  const before = input.slice(0, braceStart).trimEnd();
+  if (!before.endsWith(',')) return { url: input, options: {} };
+
+  const cleanUrl = before.slice(0, -1).trim();
+  const objText = input.slice(braceStart);
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    parsed = JSON.parse(objText) as Record<string, unknown>;
+  } catch {
+    try {
+      const val = vm.runInNewContext(`(${objText})`, Object.create(null), { timeout: 50 });
+      if (val && typeof val === 'object') parsed = val as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!parsed) return { url: input, options: {} };
+
+  const headers: Record<string, string> = {};
+  if (parsed.headers && typeof parsed.headers === 'object') {
+    for (const [k, v] of Object.entries(parsed.headers as Record<string, unknown>)) {
+      if (v !== undefined && v !== null) headers[k] = String(v);
+    }
+  }
+
+  return {
+    url: cleanUrl,
+    options: {
+      click: typeof parsed.click === 'string' ? parsed.click : undefined,
+      js: typeof parsed.js === 'string' ? parsed.js : undefined,
+      style: typeof parsed.style === 'string' ? parsed.style : undefined,
+      type: typeof parsed.type === 'string' ? parsed.type : undefined,
+      count: typeof parsed.count === 'number' ? parsed.count : undefined,
+      headers: Object.keys(headers).length ? headers : undefined,
+    },
+  };
+}
+
+/** 从 `<img ...>` 属性串中安全提取 src 值（兼容 src="..." 内嵌套未转义双引号 JSON 的阅读C 书源语法） */
+function extractImgAttrSrc(attrs: string): string {
+  const m = attrs.match(/\bsrc\s*=\s*(['"])/i);
+  if (!m || m.index === undefined) return '';
+  const quote = m[1];
+  const start = m.index + m[0].length;
+  const rest = attrs.slice(start);
+  // Find closing quote that is followed by end-of-attrs, `/`, or ` attr=`
+  // Search from right to left so nested quotes inside `,{...}` are preserved!
+  for (let i = rest.length - 1; i >= 0; i--) {
+    if (rest[i] === quote) {
+      const tail = rest.slice(i + 1).trim();
+      if (
+        tail === '' ||
+        tail === '/' ||
+        /^[a-zA-Z_:][a-zA-Z0-9_.:-]*\s*=/.test(tail)
+      ) {
+        return rest.slice(0, i);
+      }
+    }
+  }
+  const simpleEnd = rest.indexOf(quote);
+  return simpleEnd >= 0 ? rest.slice(0, simpleEnd) : rest;
+}
+
+function extractImgAttr(attrs: string, name: string): string {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  const m = attrs.match(re);
+  return (m?.[1] || m?.[2] || '').trim();
+}
+
+function extractSvgBubbleCount(svgSrc: string): { count: number; label?: string } {
+  try {
+    let decoded = '';
+    if (/^data:image\/svg\+xml;base64,/i.test(svgSrc)) {
+      const b64 = svgSrc.slice(svgSrc.indexOf(',') + 1);
+      decoded = Buffer.from(b64, 'base64').toString('utf8');
+    } else if (/^data:image\/svg\+xml/i.test(svgSrc)) {
+      decoded = decodeURIComponent(svgSrc.slice(svgSrc.indexOf(',') + 1));
+    }
+    if (!decoded) return { count: 0 };
+    const m = decoded.match(/>(\d+\+?)<\/text>/i);
+    if (!m) return { count: 0 };
+    const label = m[1];
+    const num = parseInt(label.replace('+', ''), 10);
+    return { count: Number.isFinite(num) ? num : 0, label };
+  } catch {
+    return { count: 0 };
+  }
+}
+
+function looksLikeSingleHttpUrl(text: string): boolean {
+  const t = text.trim();
+  if (!t || /\s/.test(t)) return false;
+  return /^https?:\/\/.+/i.test(t);
+}
+
+function looksLikeAudioUrl(url: string, isAudioBook: boolean): boolean {
+  const clean = parseLegadoUrlAndOptions(url).url;
+  if (!looksLikeSingleHttpUrl(clean)) return false;
+  if (/(mime_type=audio|\.(mp3|m4a|aac|ogg|wav|flac|opus)(\?|$|#)|\/audio\/)/i.test(clean)) {
+    return true;
+  }
+  if (isAudioBook) {
+    return !/(mime_type=video|\.(mp4|m3u8|webm|flv|mkv|mov)(\?|$|#))/i.test(clean);
+  }
+  return false;
+}
+
+function looksLikeVideoUrl(url: string): boolean {
+  const clean = parseLegadoUrlAndOptions(url).url;
+  if (!looksLikeSingleHttpUrl(clean)) return false;
+  // Never misclassify audio streams hosted on VOD CDNs (e.g. fqnovelvod.com/.../video/...?mime_type=audio_mpeg)
+  if (/(mime_type=audio|\.(mp3|m4a|aac|ogg|wav|flac|opus)(\?|$|#))/i.test(clean)) {
+    return false;
+  }
+  return /(\.(mp4|m3u8|webm|flv|mkv|mov)(\?|$|#)|\/video\/|mime_type=video|video_mp4|fqnovelvod\.com|\/cached\/\d+\/\d+p)/i.test(
+    clean,
+  );
+}
+
+function cleanAndRegisterMediaUrl(baseUrl: string, rawUrl?: string): { url: string; headers?: Record<string, string> } {
+  if (!rawUrl || !rawUrl.trim()) return { url: '' };
+  const parsed = parseLegadoUrlAndOptions(rawUrl);
+  const resolved = parsed.url ? resolveUrl(baseUrl, parsed.url) : '';
+  if (resolved && parsed.options.headers) {
+    registerMediaHeaders(resolved, parsed.options.headers);
+  }
+  return { url: resolved, headers: parsed.options.headers };
+}
 
 export interface ExploreCategory {
   title: string;
@@ -43,6 +229,7 @@ export interface ParsedChapterParagraph {
   index: number;
   text: string;
   images: string[];
+  richImages: RichContentImage[];
   bubbles: ReviewBubble[];
   rawUseHtml?: string;
 }
@@ -398,7 +585,7 @@ export class BookSourceEngine {
           : resolveUrl(finalUrl, rawUrl)
         : finalUrl;
       const rawCover = evaluateStringRule(el, rule.coverUrl, ctx);
-      const coverUrl = rawCover ? resolveUrl(finalUrl, rawCover) : undefined;
+      const coverUrl = cleanAndRegisterMediaUrl(finalUrl, rawCover).url || undefined;
       out.push({
         bookUrl,
         origin: source.bookSourceUrl,
@@ -651,6 +838,7 @@ export class BookSourceEngine {
           : resolveUrl(finalUrl, rawUrl)
         : finalUrl;
       const rawCover = evaluateStringRule(el, rule.coverUrl, ctx);
+      const coverUrl = cleanAndRegisterMediaUrl(finalUrl, rawCover).url || undefined;
       out.push({
         bookUrl,
         origin: source.bookSourceUrl,
@@ -658,7 +846,7 @@ export class BookSourceEngine {
         name,
         author: evaluateStringRule(el, rule.author, ctx).replace(/^作者[:：]\s*/, '').trim(),
         kind: evaluateStringRule(el, rule.kind, ctx),
-        coverUrl: rawCover ? resolveUrl(finalUrl, rawCover) : undefined,
+        coverUrl,
         intro: evaluateStringRule(el, rule.intro, ctx),
         latestChapterTitle: evaluateStringRule(el, rule.lastChapter, ctx),
         wordCount: evaluateStringRule(el, rule.wordCount, ctx),
@@ -728,7 +916,7 @@ export class BookSourceEngine {
         source,
         parseJsonInputForJs: true,
       });
-      if (rawCover) updated.coverUrl = resolveUrl(finalUrl, rawCover);
+      if (rawCover) updated.coverUrl = cleanAndRegisterMediaUrl(finalUrl, rawCover).url || updated.coverUrl;
       const rawToc = await this.evalStringPipelineAsync(workBody, rule.tocUrl, ctx, {
         source,
         parseJsonInputForJs: true,
@@ -864,12 +1052,76 @@ export class BookSourceEngine {
     return chapters;
   }
 
+  /** 执行正文/详情页内嵌交互脚本（段评气泡、神评论、本章说、书籍讨论 showCmt(...) 等） */
+  async runSourceContentAction(
+    source: BookSource,
+    actionJs: string,
+    book?: Partial<Book>,
+    chapter?: Partial<BookChapter>,
+  ): Promise<JsExecutionOutcome> {
+    const code = (actionJs || '').trim();
+    if (!code) {
+      return {
+        ok: false,
+        value: null,
+        error: '空交互脚本',
+        toasts: [],
+        logs: [],
+        refreshExplore: false,
+        reLoginView: false,
+      };
+    }
+    if (/^https?:\/\//i.test(code)) {
+      return this.jsRuntime.execute({
+        source,
+        code: `java.showBrowser(${JSON.stringify(code)}, '', '', '');`,
+        includeLoginJs: false,
+        book,
+        chapter,
+        mainWindow: this.mainWindow,
+      });
+    }
+    return this.jsRuntime.execute({
+      source,
+      code,
+      includeLoginJs: true,
+      book,
+      chapter,
+      baseUrl: chapter?.url || book?.bookUrl || source.bookSourceUrl,
+      mainWindow: this.mainWindow,
+    });
+  }
+
   async fetchChapterContent(
     book: Book,
     chapter: BookChapter,
     forceRefresh = false,
-  ): Promise<{ rawContent: string; cleanText: string; audioUrl?: string; paragraphs: ParsedChapterParagraph[] }> {
-    const cached = !forceRefresh ? this.store.getChapterContent(book.bookUrl, chapter.index) : null;
+  ): Promise<{
+    rawContent: string;
+    cleanText: string;
+    audioUrl?: string;
+    videoUrl?: string;
+    mediaHeaders?: Record<string, string>;
+    updatedBook?: Book;
+    paragraphs: ParsedChapterParagraph[];
+  }> {
+    let cached = !forceRefresh ? this.store.getChapterContent(book.bookUrl, chapter.index) : null;
+    if (cached !== null) {
+      // Signed video/audio CDN URLs expire after ~20-30 min; auto-refresh stale media cache
+      const trimmed = cached.trim();
+      const isMediaCache =
+        book.mediaType === 3 ||
+        book.mediaType === 1 ||
+        trimmed.startsWith('[VIDEO_URL]') ||
+        trimmed.startsWith('[AUDIO_URL]') ||
+        looksLikeVideoUrl(trimmed);
+      if (isMediaCache && book.origin !== 'loc_book') {
+        const mtime = this.store.getChapterContentMtime(book.bookUrl, chapter.index);
+        if (mtime > 0 && Date.now() - mtime > MEDIA_URL_CACHE_TTL_MS) {
+          cached = null;
+        }
+      }
+    }
     if (cached !== null) {
       return this.postProcessChapter(book, chapter, cached);
     }
@@ -887,6 +1139,7 @@ export class BookSourceEngine {
     let nextUrl: string | null = chapter.url;
     const seen = new Set<string>();
     let audioUrl: string | undefined;
+    let videoUrl: string | undefined;
     let pageGuard = 0;
 
     while (nextUrl && pageGuard < 20 && !seen.has(nextUrl)) {
@@ -913,7 +1166,13 @@ export class BookSourceEngine {
         });
         body = wv.jsResult || wv.html;
         finalUrl = wv.finalUrl;
-        if (wv.matchedResourceUrl) audioUrl = wv.matchedResourceUrl;
+        if (wv.matchedResourceUrl) {
+          if (book.mediaType === 3 || looksLikeVideoUrl(wv.matchedResourceUrl)) {
+            videoUrl = wv.matchedResourceUrl;
+          } else {
+            audioUrl = wv.matchedResourceUrl;
+          }
+        }
       } else {
         const res = await executeNetworkRequest(spec, ctx);
         body = res.body;
@@ -938,9 +1197,16 @@ export class BookSourceEngine {
         }
       }
 
-      // If audio source returned a direct media URL
-      if (book.mediaType === 1 && /^https?:\/\/.+\.(mp3|m4a|aac|ogg|wav|m3u8)/i.test(segment.trim())) {
-        audioUrl = segment.trim();
+      const trimmedSeg = segment.trim();
+      if (!audioUrl && looksLikeAudioUrl(trimmedSeg, book.mediaType === 1)) {
+        audioUrl = trimmedSeg;
+      } else if (
+        !videoUrl &&
+        (book.mediaType === 3
+          ? looksLikeSingleHttpUrl(parseLegadoUrlAndOptions(trimmedSeg).url)
+          : looksLikeVideoUrl(trimmedSeg))
+      ) {
+        videoUrl = trimmedSeg;
       }
 
       if (segment) parts.push(segment);
@@ -954,28 +1220,82 @@ export class BookSourceEngine {
     }
 
     const joined = parts.join('\n');
-    const finalContent = audioUrl && !joined.includes(audioUrl) ? `[AUDIO_URL]${audioUrl}\n${joined}` : joined;
+    let finalContent = joined;
+    if (videoUrl && !joined.includes(videoUrl)) {
+      finalContent = `[VIDEO_URL]${videoUrl}\n${joined}`;
+    } else if (audioUrl && !joined.includes(audioUrl)) {
+      finalContent = `[AUDIO_URL]${audioUrl}\n${joined}`;
+    }
     this.store.saveChapterContent(book.bookUrl, chapter.index, finalContent);
     return this.postProcessChapter(book, chapter, finalContent);
   }
 
-  /** 对正文执行全局替换净化规则、提取段评气泡、以及合并阅读C「书源融合」有声字幕评论 overlay */
+  /** 对正文执行全局替换净化规则、提取段评气泡/神评图/本章说/小说插图/视频音频直链，以及合并阅读C「书源融合」overlay */
   postProcessChapter(
     book: Book,
     chapter: BookChapter,
     rawContent: string,
-  ): { rawContent: string; cleanText: string; audioUrl?: string; paragraphs: ParsedChapterParagraph[] } {
+  ): {
+    rawContent: string;
+    cleanText: string;
+    audioUrl?: string;
+    videoUrl?: string;
+    mediaHeaders?: Record<string, string>;
+    updatedBook?: Book;
+    paragraphs: ParsedChapterParagraph[];
+  } {
     let working = rawContent;
     let audioUrl: string | undefined;
+    let videoUrl: string | undefined;
+    let mediaHeaders: Record<string, string> | undefined;
+    let updatedBook: Book | undefined;
+
+    const videoMatch = working.match(/^\[VIDEO_URL\](.+)\r?\n?/);
+    if (videoMatch) {
+      const cleaned = cleanAndRegisterMediaUrl(chapter.baseUrl || chapter.url, videoMatch[1].trim());
+      videoUrl = cleaned.url;
+      mediaHeaders = cleaned.headers;
+      working = working.slice(videoMatch[0].length);
+    }
 
     const audioMatch = working.match(/^\[AUDIO_URL\](.+)\r?\n?/);
     if (audioMatch) {
-      audioUrl = audioMatch[1].trim();
+      const cleaned = cleanAndRegisterMediaUrl(chapter.baseUrl || chapter.url, audioMatch[1].trim());
+      audioUrl = cleaned.url;
+      mediaHeaders = cleaned.headers;
       working = working.slice(audioMatch[0].length);
     }
 
-    // Apply user ReplaceRules (if enabled on book)
-    if (book.readConfig?.useReplaceRule !== false) {
+    // Detect single-line direct audio / video URL in raw content (e.g. 听书 / 短剧)
+    const trimmedWorking = working.trim();
+    const parsedDirect = parseLegadoUrlAndOptions(trimmedWorking);
+    if (!audioUrl && !videoUrl && looksLikeAudioUrl(trimmedWorking, book.mediaType === 1)) {
+      const cleaned = cleanAndRegisterMediaUrl(chapter.baseUrl || chapter.url, trimmedWorking);
+      audioUrl = cleaned.url;
+      mediaHeaders = cleaned.headers;
+      working = '';
+    } else if (
+      !videoUrl &&
+      !audioUrl &&
+      (book.mediaType === 3 ? looksLikeSingleHttpUrl(parsedDirect.url) : looksLikeVideoUrl(trimmedWorking))
+    ) {
+      const cleaned = cleanAndRegisterMediaUrl(chapter.baseUrl || chapter.url, trimmedWorking);
+      videoUrl = cleaned.url;
+      mediaHeaders = cleaned.headers;
+      working = '';
+      // Auto-upgrade legacy/stale book type if chapter resolved to a video stream!
+      if (book.mediaType !== 3 || (book.type & BookType.video) === 0) {
+        updatedBook = {
+          ...book,
+          type: (book.type & ~BookType.text) | BookType.video,
+          mediaType: 3,
+        };
+        this.store.saveBook(updatedBook);
+      }
+    }
+
+    // Apply user ReplaceRules (if enabled on book, and not video/audio-only)
+    if (working && book.readConfig?.useReplaceRule !== false) {
       working = this.applyReplaceRules(working, book, false);
     }
 
@@ -990,77 +1310,141 @@ export class BookSourceEngine {
       }
     }
 
+    const baseUrl = chapter.baseUrl || chapter.url || book.bookUrl;
     const clean = htmlToCleanText(working);
     const lines = clean.split('\n').filter((l) => l.trim().length > 0);
-    const paragraphs: ParsedChapterParagraph[] = lines.map((rawLine, idx) => {
+    const paragraphs: ParsedChapterParagraph[] = [];
+
+    for (let rawIdx = 0; rawIdx < lines.length; rawIdx++) {
+      const rawLine = lines[rawIdx];
+      const idx = paragraphs.length;
       const bubbles: ReviewBubble[] = [];
       const images: string[] = [];
+      const richImages: RichContentImage[] = [];
       let rawUseHtml: string | undefined;
 
       // Extract <usehtml>...</usehtml>
       let line = rawLine.replace(/<usehtml>([\s\S]*?)<\/usehtml>/gi, (_m, inner: string) => {
         rawUseHtml = inner;
+        const onclickMatch = inner.match(/@onclick:([\s\S]*?)(?:<\/button>|<\/a>|"|$)/i);
         const clickMatch = inner.match(/href=["']([^"']+)["']|data-url=["']([^"']+)["']/i);
         const countMatch = inner.match(/>(\d+)</);
-        bubbles.push({
-          id: `usehtml-${idx}-${bubbles.length}`,
-          paragraphIndex: idx,
-          count: countMatch ? parseInt(countMatch[1], 10) : 0,
-          clickUrl: clickMatch?.[1] || clickMatch?.[2],
-          rawHtml: inner,
-          sourceBookUrl: book.bookUrl,
-          sourceChapterUrl: chapter.url,
-          protocol: 'webview',
-        });
+        const clickJs = onclickMatch?.[1]?.trim();
+        const clickUrl = clickMatch?.[1] || clickMatch?.[2];
+        if (clickJs || clickUrl || countMatch) {
+          bubbles.push({
+            id: `usehtml-${idx}-${bubbles.length}`,
+            paragraphIndex: idx,
+            count: countMatch ? parseInt(countMatch[1], 10) : 0,
+            clickUrl,
+            clickJs,
+            rawHtml: inner,
+            sourceBookUrl: book.bookUrl,
+            sourceChapterUrl: chapter.url,
+            protocol: 'webview',
+          });
+        }
         return '';
       });
 
-      // Extract <img ...> (distinguish review bubble img vs normal illustration/manga img)
-      line = line.replace(
-        /<img\b[^>]*src=(?:'([^']+)'|"([^"]*(?:,\{[^}]*\})?[^"]*)")[^>]*>/gi,
-        (_m, sSingle: string, sDouble: string) => {
-          const src = sSingle || sDouble || '';
-        const jsonIdx = src.indexOf(',{');
-        if (jsonIdx > 0 || src.includes('idea_comment') || src.startsWith('data:image/svg+xml')) {
-          let clickUrl: string | undefined;
-          let count = 0;
-          if (jsonIdx > 0) {
-            try {
-              const meta = JSON.parse(src.slice(jsonIdx + 1)) as { click?: string; count?: number };
-              clickUrl = meta.click;
-              if (typeof meta.count === 'number') count = meta.count;
-            } catch {
-              // ignore
-            }
-          }
-          // Parse SVG count if present
-          const decodedSvg = src.startsWith('data:image/svg+xml') ? decodeURIComponent(src) : '';
-          const svgNum = decodedSvg.match(/>(\d+)<\/text>/i);
-          if (svgNum) count = parseInt(svgNum[1], 10);
+      // Extract <img ...> — 1:1 Android TextChapterLayout semantics:
+      // 1) Inline review bubble (style=text / data:image/svg+xml with click/js) -> bubbles[]
+      // 2) Full-width clickable image card (神评论 / 本章说 qtbzs, style=FULL with click/js) -> richImages[]
+      // 3) Normal illustration / novel image / manga panel (even with ,{headers:{...}}) -> richImages[] & images[]
+      line = replaceImgTags(line, (_m, attrs: string) => {
+        const rawSrc = extractImgAttrSrc(attrs);
+        const alt = extractImgAttr(attrs, 'alt');
+        if (!rawSrc) return '';
 
+        const parsed = parseLegadoUrlAndOptions(rawSrc);
+        const cleanSrc = parsed.url
+          ? /^data:/i.test(parsed.url)
+            ? parsed.url
+            : resolveUrl(baseUrl, parsed.url)
+          : '';
+        if (!cleanSrc) return '';
+
+        const { options } = parsed;
+        if (options.headers) {
+          registerMediaHeaders(cleanSrc, options.headers);
+        }
+
+        const clickJs = (options.click || options.js || '').trim() || undefined;
+        const styleLower = (options.style || '').toLowerCase();
+        const typeLower = (options.type || '').toLowerCase();
+        const urlFromJs = clickJs?.match(/https?:\/\/[^'"\s)]+/i)?.[0];
+        const isSvgData = /^data:image\/svg\+xml/i.test(cleanSrc);
+
+        // Case 1: Inline paragraph review bubble (段评气泡)
+        const isInlineBubble =
+          styleLower === 'text' ||
+          (isSvgData && (Boolean(clickJs) || cleanSrc.includes('idea_comment'))) ||
+          cleanSrc.includes('idea_comment');
+
+        if (isInlineBubble) {
+          const svgInfo = isSvgData ? extractSvgBubbleCount(cleanSrc) : { count: 0 };
+          const count = typeof options.count === 'number' ? options.count : svgInfo.count;
           bubbles.push({
             id: `bubble-${idx}-${bubbles.length}`,
             paragraphIndex: idx,
             count,
-            clickUrl,
+            label: svgInfo.label,
+            clickUrl: urlFromJs,
+            clickJs,
+            svgSrc: isSvgData ? cleanSrc : undefined,
             sourceBookUrl: book.bookUrl,
             sourceChapterUrl: chapter.url,
-            protocol: clickUrl?.includes('idea_comment') ? 'idea_comment' : 'webview',
+            protocol: urlFromJs?.includes('idea_comment') ? 'idea_comment' : 'webview',
           });
           return '';
         }
-        images.push(src);
+
+        // Case 2: Full-width clickable image card (神评论 / 本章说 / 交互图片)
+        if (clickJs) {
+          let kind: RichContentImage['kind'] = 'action';
+          if (typeLower === 'qtbzs' || clickJs.includes('本章说') || cleanSrc.includes('chapter_review')) {
+            kind = 'chapter_review';
+          } else if (clickJs.includes('段评') || cleanSrc.includes('god')) {
+            kind = 'god';
+          }
+          richImages.push({
+            src: cleanSrc,
+            clickJs,
+            clickUrl: urlFromJs,
+            style: options.style || 'FULL',
+            kind,
+            headers: options.headers,
+            alt: alt || (kind === 'chapter_review' ? '本章说' : kind === 'god' ? '神评论' : '查看详情'),
+          });
+          return '';
+        }
+
+        // Case 3: Normal novel image / manga page
+        images.push(cleanSrc);
+        richImages.push({
+          src: cleanSrc,
+          style: options.style,
+          kind: 'normal',
+          headers: options.headers,
+          alt,
+        });
         return '';
       });
 
-      return {
+      const trimmedText = line.trim();
+      if (!trimmedText && images.length === 0 && richImages.length === 0 && bubbles.length === 0 && !rawUseHtml) {
+        continue;
+      }
+
+      paragraphs.push({
         index: idx,
-        text: line.trim(),
+        text: trimmedText,
         images,
+        richImages,
         bubbles,
         rawUseHtml,
-      };
-    });
+      });
+    }
 
     // Inject fused review bubbles onto matching lyric/text paragraphs without mutating stored content
     if (fusionMeta?.insertions?.length) {
@@ -1091,6 +1475,9 @@ export class BookSourceEngine {
       rawContent: working,
       cleanText: paragraphs.map((p) => p.text).filter(Boolean).join('\n'),
       audioUrl,
+      videoUrl,
+      mediaHeaders,
+      updatedBook,
       paragraphs,
     };
   }

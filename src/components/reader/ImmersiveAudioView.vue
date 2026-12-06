@@ -1,5 +1,5 @@
 <template>
-  <!-- 1:1 复刻阅读C 沉浸听书页（docs/14.png：虚化封面背景 + 旋转圆封 + 歌词式段落流 + 段评气泡 + 7 键播控栏） -->
+  <!-- 1:1 复刻阅读C 沉浸听书页 & AudioPlayActivity（docs/14.png：同时支持文本 TTS 沉浸听书 & 书源原生有声书播放） -->
   <div class="immersive-audio">
     <div
       class="ia-bg"
@@ -7,47 +7,89 @@
     />
     <div class="ia-scrim" />
 
+    <!-- 隐藏的书源有声音频标签（原生有声书模式） -->
+    <audio
+      v-if="isSourceAudio"
+      ref="audioRef"
+      :src="sourceAudioUrl"
+      autoplay
+      @loadedmetadata="onAudioMeta"
+      @timeupdate="onAudioTime"
+      @play="audioPlaying = true"
+      @pause="audioPlaying = false"
+      @waiting="audioBuffering = true"
+      @playing="audioBuffering = false"
+      @canplay="audioBuffering = false"
+      @ended="$emit('source-audio-ended')"
+      @error="$emit('source-audio-error')"
+    />
+
     <!-- 顶栏 -->
     <header class="ia-topbar">
-      <button class="ia-icon-btn" title="返回阅读" @click="$emit('close')">
+      <button class="ia-icon-btn" title="返回" @click="$emit('close')">
         <ArrowLeft :size="20" />
       </button>
       <div class="ia-meta">
         <div class="ia-book-name">{{ book?.name }}</div>
         <div class="ia-ch-title">
           {{ chapterTitle }}
-          <span v-if="currentSpeaker"> · {{ currentSpeaker }}</span>
+          <span v-if="!isSourceAudio && currentSpeaker"> · {{ currentSpeaker }}</span>
+          <span v-else-if="isSourceAudio && audioBuffering"> · 缓冲中...</span>
         </div>
       </div>
-      <button class="ia-icon-btn" title="朗读设置" @click="$emit('open-aloud-sheet')">
+      <button
+        v-if="isSourceAudio"
+        class="ia-icon-btn"
+        title="刷新音频链接"
+        @click="$emit('refresh-chapter')"
+      >
+        <RefreshCw :size="18" />
+      </button>
+      <button
+        v-if="isSourceAudio"
+        class="ia-icon-btn"
+        title="书籍详情"
+        @click="$emit('open-book-info')"
+      >
+        <Info :size="18" />
+      </button>
+      <button
+        v-else
+        class="ia-icon-btn"
+        title="朗读设置"
+        @click="$emit('open-aloud-sheet')"
+      >
         <SlidersHorizontal :size="19" />
       </button>
     </header>
 
-    <!-- 主区：左侧旋转封面 + 右侧/居中同步滚动歌词段落 -->
-    <div class="ia-body">
+    <!-- 主区：旋转唱片封面 + 同步字幕/段评（纯有声无字幕时居中展示唱片） -->
+    <div class="ia-body" :class="{ 'disc-only': isSourceAudio && !paragraphs.length }">
       <div class="ia-disc-col">
-        <div class="ia-disc" :class="{ spinning: playing && !paused }">
+        <div class="ia-disc" :class="{ spinning: effectivePlaying && !effectivePaused }">
           <img v-if="coverUrl" :src="coverUrl" alt="" />
           <div v-else class="ia-disc-fallback">{{ book?.name?.slice(0, 2) || '听书' }}</div>
         </div>
         <div class="ia-badge-row">
-          <span class="ia-pill">{{ engineLabel }}</span>
-          <span class="ia-pill">{{ store.settings.ttsRate.toFixed(1) }}x</span>
-          <span v-if="remainingTimerSec > 0" class="ia-pill">
-            定时 {{ formatClock(remainingTimerSec) }}
+          <span class="ia-pill">{{ isSourceAudio ? '书源原生有声' : engineLabel }}</span>
+          <span class="ia-pill">{{ effectiveRate.toFixed(2).replace(/\.00$/, '.0') }}x</span>
+          <span v-if="effectiveTimerSec > 0" class="ia-pill">
+            定时 {{ formatClock(effectiveTimerSec) }}
           </span>
+        </div>
+        <div v-if="isSourceAudio && !paragraphs.length" class="ia-audio-sub">
+          {{ book?.author || book?.originName || '' }}
         </div>
       </div>
 
-      <div ref="lyricRef" class="ia-lyrics lc-scroll">
+      <div v-if="!isSourceAudio || paragraphs.length" ref="lyricRef" class="ia-lyrics lc-scroll">
         <div
           v-for="p in paragraphs"
           :key="p.index"
           :data-p="p.index"
           class="ia-line"
-          :class="{ active: p.index === currentParagraph }"
-          @click="$emit('seek-paragraph', p.index)"
+          :class="{ active: !isSourceAudio && p.index === currentParagraph }"
+          @click="!isSourceAudio && $emit('seek-paragraph', p.index)"
         >
           <span class="ia-line-text">{{ p.text }}</span>
           <button
@@ -55,49 +97,87 @@
             class="ia-bubble"
             @click.stop="$emit('open-review', p)"
           >
-            {{ p.bubbles.reduce((s, b) => s + (b.count || 0), 0) || p.bubbles.length }}
+            {{ p.bubbles[0]?.label || p.bubbles.reduce((s, b) => s + (b.count || 0), 0) || p.bubbles.length }}
           </button>
         </div>
         <div v-if="!paragraphs.length" class="ia-empty">暂无可朗读文本</div>
       </div>
     </div>
 
-    <!-- 底部进度条 + 7 图标播控栏 -->
+    <!-- 底部进度条（两侧含上一章 / 下一章，1:1 对齐 docs/14.png） + 7 键播控栏 -->
     <footer class="ia-footer">
       <div class="ia-progress-row">
-        <span>段 {{ Math.max(1, currentParagraph + 1) }}</span>
-        <input
-          type="range"
-          min="0"
-          :max="Math.max(0, paragraphs.length - 1)"
-          :value="Math.max(0, currentParagraph)"
-          @change="onSlide"
-        />
-        <span>段 {{ Math.max(1, paragraphs.length) }}</span>
+        <button class="ia-mini-btn" title="上一章" @click="$emit('prev-chapter')">
+          <SkipBack :size="16" />
+        </button>
+
+        <template v-if="isSourceAudio">
+          <span class="ia-time">{{ formatClock(Math.floor(audioCurrentTime)) }}</span>
+          <input
+            type="range"
+            min="0"
+            :max="audioDuration || 100"
+            step="0.5"
+            :value="audioCurrentTime"
+            @input="onAudioSeek"
+          />
+          <span class="ia-time">{{ formatClock(Math.floor(audioDuration)) }}</span>
+        </template>
+
+        <template v-else>
+          <span class="ia-time">段 {{ Math.max(1, currentParagraph + 1) }}</span>
+          <input
+            type="range"
+            min="0"
+            :max="Math.max(0, paragraphs.length - 1)"
+            :value="Math.max(0, currentParagraph)"
+            @change="onSlide"
+          />
+          <span class="ia-time">段 {{ Math.max(1, paragraphs.length) }}</span>
+        </template>
+
+        <button class="ia-mini-btn" title="下一章" @click="$emit('next-chapter')">
+          <SkipForward :size="16" />
+        </button>
       </div>
 
       <div class="ia-controls">
-        <button class="ia-ctrl-btn" title="定时关闭" @click="$emit('cycle-timer')">
+        <button class="ia-ctrl-btn" title="定时关闭" @click="onTimerClick">
           <Clock :size="20" />
-          <span>{{ remainingTimerSec > 0 ? formatClock(remainingTimerSec) : '定时' }}</span>
+          <span>{{ effectiveTimerSec > 0 ? formatClock(effectiveTimerSec) : '定时' }}</span>
         </button>
-        <button class="ia-ctrl-btn" title="切换语速" @click="$emit('cycle-rate')">
+        <button class="ia-ctrl-btn" title="切换语速/倍速" @click="onRateClick">
           <Gauge :size="20" />
-          <span>{{ store.settings.ttsRate.toFixed(1) }}x</span>
+          <span>{{ effectiveRate.toFixed(1) }}x</span>
         </button>
-        <button class="ia-ctrl-btn" title="上一句" @click="$emit('prev-sentence')">
-          <SkipBack :size="22" />
+        <button
+          class="ia-ctrl-btn"
+          :title="isSourceAudio ? '后退 15 秒' : '上一句'"
+          @click="isSourceAudio ? seekAudioDelta(-15) : $emit('prev-sentence')"
+        >
+          <RotateCcw v-if="isSourceAudio" :size="21" />
+          <SkipBack v-else :size="22" />
         </button>
-        <button class="ia-play-big" title="播放/暂停" @click="$emit('toggle-play')">
-          <Pause v-if="playing && !paused" :size="28" />
+        <button class="ia-play-big" title="播放/暂停" @click="onPlayToggle">
+          <Pause v-if="effectivePlaying && !effectivePaused" :size="28" />
           <Play v-else :size="28" />
         </button>
-        <button class="ia-ctrl-btn" title="下一句" @click="$emit('next-sentence')">
-          <SkipForward :size="22" />
+        <button
+          class="ia-ctrl-btn"
+          :title="isSourceAudio ? '快进 15 秒' : '下一句'"
+          @click="isSourceAudio ? seekAudioDelta(15) : $emit('next-sentence')"
+        >
+          <RotateCw v-if="isSourceAudio" :size="21" />
+          <SkipForward v-else :size="22" />
         </button>
-        <button class="ia-ctrl-btn" title="缓存音频" @click="$emit('cache-tts')">
-          <Download :size="20" />
-          <span>缓存</span>
+        <button
+          class="ia-ctrl-btn"
+          :title="isSourceAudio ? '刷新音频' : '缓存音频'"
+          @click="isSourceAudio ? $emit('refresh-chapter') : $emit('cache-tts')"
+        >
+          <RefreshCw v-if="isSourceAudio" :size="19" />
+          <Download v-else :size="20" />
+          <span>{{ isSourceAudio ? '刷新' : '缓存' }}</span>
         </button>
         <button class="ia-ctrl-btn" title="目录" @click="$emit('open-toc')">
           <List :size="20" />
@@ -109,15 +189,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import {
   ArrowLeft,
   Clock,
   Download,
   Gauge,
+  Info,
   List,
   Pause,
   Play,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
@@ -135,11 +219,16 @@ const props = defineProps<{
   currentParagraph: number;
   currentSpeaker: string;
   remainingTimerSec: number;
+  sourceAudioUrl?: string;
 }>();
 
 const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'open-aloud-sheet'): void;
+  (e: 'open-book-info'): void;
+  (e: 'refresh-chapter'): void;
+  (e: 'prev-chapter'): void;
+  (e: 'next-chapter'): void;
   (e: 'seek-paragraph', index: number): void;
   (e: 'open-review', para: ParsedChapterParagraphDto): void;
   (e: 'toggle-play'): void;
@@ -149,12 +238,33 @@ const emit = defineEmits<{
   (e: 'cycle-rate'): void;
   (e: 'cache-tts'): void;
   (e: 'open-toc'): void;
+  (e: 'source-audio-ended'): void;
+  (e: 'source-audio-error'): void;
 }>();
 
 const store = useAppStore();
 const lyricRef = ref<HTMLElement | null>(null);
+const audioRef = ref<HTMLAudioElement | null>(null);
 
-const coverUrl = computed(() => props.book?.customCoverUrl || props.book?.coverUrl || '');
+const audioPlaying = ref(false);
+const audioBuffering = ref(false);
+const audioCurrentTime = ref(0);
+const audioDuration = ref(0);
+const audioRate = ref(1.0);
+const audioTimerSec = ref(0);
+let audioTimerHandle: ReturnType<typeof setInterval> | null = null;
+
+const isSourceAudio = computed(() => Boolean(props.sourceAudioUrl));
+const effectivePlaying = computed(() => (isSourceAudio.value ? audioPlaying.value : props.playing));
+const effectivePaused = computed(() => (isSourceAudio.value ? !audioPlaying.value : props.paused));
+const effectiveRate = computed(() => (isSourceAudio.value ? audioRate.value : store.settings.ttsRate));
+const effectiveTimerSec = computed(() => (isSourceAudio.value ? audioTimerSec.value : props.remainingTimerSec));
+
+const coverUrl = computed(() => {
+  const raw = props.book?.customCoverUrl || props.book?.coverUrl || '';
+  const idx = raw.indexOf(',{');
+  return idx > 0 ? raw.slice(0, idx).trim() : raw;
+});
 
 const engineLabel = computed(() => {
   const e = store.settings.ttsEngine;
@@ -165,9 +275,89 @@ const engineLabel = computed(() => {
 });
 
 function formatClock(sec: number) {
+  if (!Number.isFinite(sec) || sec < 0) return '00:00';
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function onAudioMeta() {
+  const el = audioRef.value;
+  if (!el) return;
+  audioDuration.value = Number.isFinite(el.duration) ? el.duration : 0;
+  el.playbackRate = audioRate.value;
+  el.play().catch(() => undefined);
+}
+
+function onAudioTime() {
+  if (audioRef.value) audioCurrentTime.value = audioRef.value.currentTime || 0;
+}
+
+function onAudioSeek(ev: Event) {
+  const val = Number((ev.target as HTMLInputElement).value);
+  if (audioRef.value && Number.isFinite(val)) {
+    audioRef.value.currentTime = val;
+    audioCurrentTime.value = val;
+  }
+}
+
+function seekAudioDelta(delta: number) {
+  const el = audioRef.value;
+  if (!el) return;
+  el.currentTime = Math.max(0, Math.min(audioDuration.value || el.currentTime + delta, el.currentTime + delta));
+}
+
+function onPlayToggle() {
+  if (isSourceAudio.value) {
+    const el = audioRef.value;
+    if (!el) return;
+    if (el.paused) el.play().catch(() => undefined);
+    else el.pause();
+  } else {
+    emit('toggle-play');
+  }
+}
+
+function onRateClick() {
+  if (isSourceAudio.value) {
+    const rates = [0.75, 1.0, 1.25, 1.5, 2.0, 2.5];
+    const idx = rates.findIndex((r) => r > audioRate.value + 0.01);
+    audioRate.value = idx >= 0 ? rates[idx] : rates[0];
+    if (audioRef.value) audioRef.value.playbackRate = audioRate.value;
+    store.toast(`有声倍速：${audioRate.value}x`);
+  } else {
+    emit('cycle-rate');
+  }
+}
+
+function onTimerClick() {
+  if (isSourceAudio.value) {
+    const presets = [0, 15, 30, 60, 90];
+    const curMin = Math.ceil(audioTimerSec.value / 60);
+    const idx = presets.findIndex((m) => m > curMin);
+    const nextMin = idx >= 0 ? presets[idx] : 0;
+    audioTimerSec.value = nextMin * 60;
+    if (audioTimerHandle) {
+      clearInterval(audioTimerHandle);
+      audioTimerHandle = null;
+    }
+    if (nextMin > 0) {
+      audioTimerHandle = setInterval(() => {
+        audioTimerSec.value = Math.max(0, audioTimerSec.value - 1);
+        if (audioTimerSec.value === 0) {
+          audioRef.value?.pause();
+          if (audioTimerHandle) clearInterval(audioTimerHandle);
+          audioTimerHandle = null;
+          store.toast('定时已到，已自动暂停播放');
+        }
+      }, 1000);
+      store.toast(`已设定时 ${nextMin} 分钟后停止`);
+    } else {
+      store.toast('已关闭定时停止');
+    }
+  } else {
+    emit('cycle-timer');
+  }
 }
 
 function onSlide(ev: Event) {
@@ -176,12 +366,24 @@ function onSlide(ev: Event) {
 }
 
 watch(
+  () => props.sourceAudioUrl,
+  () => {
+    audioCurrentTime.value = 0;
+    audioDuration.value = 0;
+  },
+);
+
+watch(
   () => props.currentParagraph,
   (idx) => {
     const el = lyricRef.value?.querySelector(`[data-p="${idx}"]`);
     el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   },
 );
+
+onBeforeUnmount(() => {
+  if (audioTimerHandle) clearInterval(audioTimerHandle);
+});
 </script>
 
 <style scoped>
@@ -226,7 +428,7 @@ watch(
   padding: 0 18px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .ia-icon-btn {
@@ -281,6 +483,11 @@ watch(
   align-items: center;
 }
 
+.ia-body.disc-only {
+  grid-template-columns: 1fr;
+  justify-items: center;
+}
+
 @media (max-width: 780px) {
   .ia-body {
     grid-template-columns: 1fr;
@@ -296,8 +503,8 @@ watch(
 }
 
 .ia-disc {
-  width: 220px;
-  height: 220px;
+  width: 230px;
+  height: 230px;
   border-radius: 50%;
   overflow: hidden;
   border: 6px solid rgba(255, 255, 255, 0.16);
@@ -338,6 +545,11 @@ watch(
   background: rgba(255, 255, 255, 0.12);
 }
 
+.ia-audio-sub {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
 .ia-lyrics {
   height: 100%;
   max-height: 62vh;
@@ -349,47 +561,47 @@ watch(
 
 .ia-line {
   font-size: 16px;
-  line-height: 1.75;
+  line-height: 1.7;
   color: rgba(255, 255, 255, 0.56);
-  padding: 6px 12px;
-  border-radius: 12px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: color 0.18s ease, transform 0.18s ease;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
 }
 
 .ia-line:hover {
-  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.85);
 }
 
 .ia-line.active {
   color: #ffffff;
   font-size: 18px;
   font-weight: 700;
-  background: rgba(255, 255, 255, 0.14);
 }
 
 .ia-bubble {
-  margin-left: 8px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.14);
   color: #fff;
+  border-radius: 999px;
+  padding: 1px 7px;
   font-size: 11px;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .ia-empty {
   text-align: center;
-  padding: 40px 0;
   color: rgba(255, 255, 255, 0.5);
+  padding: 40px 0;
 }
 
 .ia-footer {
   max-width: 780px;
   width: 100%;
   margin: 0 auto;
-  padding: 12px 24px 24px;
+  padding: 10px 20px 24px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -398,21 +610,47 @@ watch(
 .ia-progress-row {
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-size: 12.5px;
+  gap: 10px;
+  font-size: 12px;
   color: rgba(255, 255, 255, 0.78);
+}
+
+.ia-time {
+  min-width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .ia-progress-row input {
   flex: 1;
-  accent-color: #ffffff;
+  accent-color: var(--lc-accent);
+  cursor: pointer;
+}
+
+.ia-mini-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ia-mini-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
 }
 
 .ia-controls {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  justify-items: center;
+  gap: 6px;
 }
 
 .ia-ctrl-btn {
@@ -423,9 +661,9 @@ watch(
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 11px;
   cursor: pointer;
-  padding: 6px 10px;
+  padding: 6px;
   border-radius: 10px;
 }
 
@@ -434,8 +672,8 @@ watch(
 }
 
 .ia-play-big {
-  width: 60px;
-  height: 60px;
+  width: 58px;
+  height: 58px;
   border-radius: 50%;
   border: none;
   background: #ffffff;
@@ -445,6 +683,10 @@ watch(
   justify-content: center;
   cursor: pointer;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.ia-play-big:hover {
+  transform: scale(1.04);
 }
 
 @keyframes discSpin {

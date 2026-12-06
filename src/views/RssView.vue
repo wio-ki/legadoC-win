@@ -84,14 +84,18 @@
     >
       <div v-if="readingArticle" class="art-reader">
         <div class="art-reader-meta">{{ readingArticle.originName }} · {{ readingArticle.pubDate }}</div>
-        <div class="art-reader-content">{{ readingArticle.description || readingArticle.content }}</div>
+        <img v-if="readingArticle.image" :src="readingArticle.image" class="art-reader-hero" alt="" />
+        <div class="art-reader-content" v-html="sanitizedArticleHtml" />
       </div>
       <template #footer>
         <button v-if="readingArticle" class="lc-btn" @click="toggleStar(readingArticle)">
           {{ isStarred(readingArticle.link) ? '取消收藏' : '收藏' }}
         </button>
+        <button v-if="readingArticle" class="lc-btn" @click="openInBuiltInBrowser(readingArticle)">
+          内置阅读原文
+        </button>
         <button v-if="readingArticle" class="lc-btn" @click="openLink(readingArticle.link)">
-          浏览器打开原文
+          外部浏览器打开
         </button>
         <button class="lc-btn primary" @click="readingArticle = null">关闭</button>
       </template>
@@ -161,6 +165,28 @@ async function removeSource(url: string) {
 async function toggleStar(art: RssArticle) {
   store.rssStars = await window.legado.toggleRssStar(art);
   store.toast(isStarred(art.link) ? '已收藏文章' : '已取消收藏');
+}
+
+const sanitizedArticleHtml = computed(() => {
+  const raw = readingArticle.value?.content || readingArticle.value?.description || '';
+  if (!raw) return '';
+  // If plain text without HTML tags, convert newlines to <br>
+  if (!/<[a-z][\s\S]*>/i.test(raw)) {
+    return raw
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/\n/g, '<br>');
+  }
+  return raw
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+});
+
+function openInBuiltInBrowser(art: RssArticle) {
+  if (!art.link) return;
+  void window.legado.openSourceLoginBrowser(art.link, art.title || '订阅原文');
 }
 
 function openLink(url: string) {
@@ -314,10 +340,25 @@ function openLink(url: string) {
   margin-bottom: 12px;
 }
 
+.art-reader-hero {
+  width: 100%;
+  max-height: 280px;
+  object-fit: cover;
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+
 .art-reader-content {
   font-size: 14px;
   line-height: 1.75;
-  white-space: pre-wrap;
   user-select: text;
+  word-break: break-word;
+}
+
+.art-reader-content :deep(img) {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  margin: 8px 0;
 }
 </style>

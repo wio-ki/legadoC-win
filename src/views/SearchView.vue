@@ -284,6 +284,7 @@ onMounted(() => {
 
 .search-topbar {
   position: relative;
+  z-index: 40;
   max-width: 880px;
   width: 100%;
   margin: 0 auto;
@@ -336,7 +337,9 @@ onMounted(() => {
   min-width: 210px;
   max-height: 62vh;
   padding: 6px;
-  z-index: 60;
+  z-index: 80;
+  background: rgba(var(--lc-surface-rgb), 0.96);
+  box-shadow: var(--lc-shadow-md);
   display: flex;
   flex-direction: column;
   gap: 2px;

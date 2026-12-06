@@ -431,3 +431,89 @@ test('data:;base64 URL decodes to HEX and ordered <js>$.data pipeline + batch le
   assert.ok(res[0].bookUrl.startsWith('data:;base64,'));
   assert.ok(res[1].bookUrl.startsWith('data:;base64,'));
 });
+
+test('postProcessChapter accurately parses 段评 base64 SVG, 本章说 qtbzs, 神评, header-protected novel images, and short drama video URLs', () => {
+  const dataRoot = path.join(tmpDir, 'rich-content-db');
+  const store = new LegadoStore(dataRoot);
+  const engine = new BookSourceEngine(store);
+
+  const novelBook = {
+    bookUrl: 'https://demo/novel1',
+    tocUrl: 'https://demo/novel1/toc',
+    origin: 'demo-src',
+    originName: '光遇测试',
+    name: '测试小说',
+    author: '作者',
+    type: 8,
+    mediaType: 0,
+    group: 0,
+    latestChapterTime: 1,
+    lastCheckTime: 1,
+    lastCheckCount: 0,
+    totalChapterNum: 1,
+    durChapterIndex: 0,
+    durChapterPos: 0,
+    durChapterTime: 1,
+    canUpdate: true,
+    order: 0,
+    originOrder: 0,
+  };
+  const ch = { url: 'https://demo/ch1', title: '第1章', bookUrl: novelBook.bookUrl, index: 0 };
+  const svgB64 = Buffer.from('<svg><text>99+</text></svg>', 'utf8').toString('base64');
+
+  const rawChapter = [
+    `<p>第一段带段评<img src="data:image/svg+xml;base64,${svgB64},{"click":"showCmt('https://v1.example.com/get_review?p=1', '番茄' ,'段评')","style":"text"}"></p>`,
+    `<p><img src="https://cdn.example.com/novel-pic.jpg,{"headers":{"Referer":"https://example.com"}}"></p>`,
+    `<p><img src="https://v1.example.com/god_svg?id=7,{"click":"showCmt('https://v1.example.com/get_review?p=2','段评' )","style":"FULL"}"></p>`,
+    `<img src="https://v1.example.com/chapter_review_svg?book_id=1&img=1,{'type':'qtbzs',"click":"showCmt('https://v1.example.com/get_review?book_id=1','番茄','本章说' )",'style':'FULL'}">`,
+  ].join('\n');
+
+  const parsed = engine.postProcessChapter(novelBook, ch, rawChapter);
+  assert.equal(parsed.paragraphs.length, 4);
+
+  // 1. 段评 inline bubble with base64 SVG count = 99 / label = '99+' and clickJs
+  assert.equal(parsed.paragraphs[0].text, '第一段带段评');
+  assert.equal(parsed.paragraphs[0].bubbles.length, 1);
+  assert.equal(parsed.paragraphs[0].bubbles[0].count, 99);
+  assert.equal(parsed.paragraphs[0].bubbles[0].label, '99+');
+  assert.ok(parsed.paragraphs[0].bubbles[0].clickJs?.includes("showCmt('https://v1.example.com/get_review?p=1'"));
+
+  // 2. Normal novel image with ,{headers:...} MUST NOT be dropped or turned into a bubble!
+  assert.equal(parsed.paragraphs[1].bubbles.length, 0);
+  assert.equal(parsed.paragraphs[1].richImages.length, 1);
+  assert.equal(parsed.paragraphs[1].richImages[0].kind, 'normal');
+  assert.equal(parsed.paragraphs[1].richImages[0].src, 'https://cdn.example.com/novel-pic.jpg');
+  assert.equal(parsed.paragraphs[1].richImages[0].headers?.Referer, 'https://example.com');
+
+  // 3. 神评论 full-width clickable card
+  assert.equal(parsed.paragraphs[2].richImages.length, 1);
+  assert.equal(parsed.paragraphs[2].richImages[0].kind, 'god');
+  assert.equal(parsed.paragraphs[2].richImages[0].src, 'https://v1.example.com/god_svg?id=7');
+  assert.ok(parsed.paragraphs[2].richImages[0].clickJs?.includes('showCmt'));
+
+  // 4. 本章说 qtbzs card with mixed single/double quotes
+  assert.equal(parsed.paragraphs[3].richImages.length, 1);
+  assert.equal(parsed.paragraphs[3].richImages[0].kind, 'chapter_review');
+  assert.equal(parsed.paragraphs[3].richImages[0].src, 'https://v1.example.com/chapter_review_svg?book_id=1&img=1');
+  assert.ok(parsed.paragraphs[3].richImages[0].clickJs?.includes('本章说'));
+
+  // 5. Short drama video URL auto-detection & BookType.video (4) auto-upgrade!
+  const dramaBook = { ...novelBook, bookUrl: 'https://demo/drama1', name: '孤灯遇暖第三季！', type: 8, mediaType: 0 };
+  store.saveBook(dramaBook);
+  const dramaUrl =
+    'http://dj.qingtian618.com/video/cached/7698645799097355326/720p?key=abc&url=https%3A%2F%2Fv11-reading-video.fqnovelvod.com%2Fvideo%2Ftest%2F%3Fmime_type%3Dvideo_mp4';
+  const dramaParsed = engine.postProcessChapter(dramaBook, ch, dramaUrl);
+  assert.equal(dramaParsed.videoUrl, dramaUrl);
+  assert.equal(dramaParsed.paragraphs.length, 0);
+  assert.equal(dramaParsed.updatedBook?.mediaType, 3);
+  assert.equal((dramaParsed.updatedBook?.type & 4) !== 0, true);
+
+  // 6. Audio book hosted on fqnovelvod.com with /video/...&mime_type=audio_mpeg MUST be classified as audioUrl, NOT videoUrl!
+  const audioBook2 = { ...novelBook, bookUrl: 'https://demo/audio2', name: '番茄有声测试', type: 32, mediaType: 1 };
+  const audioVodUrl =
+    'https://v5-novelapp.fqnovelvod.com/abc/video/tos/cn/tos-cn-v-710116/xyz/?mime_type=audio_mpeg&qs=13';
+  const audioParsed = engine.postProcessChapter(audioBook2, ch, audioVodUrl);
+  assert.equal(audioParsed.audioUrl, audioVodUrl);
+  assert.equal(audioParsed.videoUrl, undefined);
+  assert.equal(audioParsed.paragraphs.length, 0);
+});

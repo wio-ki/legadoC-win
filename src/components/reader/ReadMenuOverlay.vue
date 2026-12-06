@@ -51,7 +51,11 @@
         <div class="rm-ch-info" :title="chapterTitle">
           <div class="rm-ch-name">{{ chapterTitle || '加载中...' }}</div>
           <div v-if="!isLocalBook && book?.originName" class="rm-ch-sub">
-            {{ book.originName }} · 第 {{ chapterIndex + 1 }} / {{ Math.max(1, totalChapters) }} 章
+            {{ book.originName }} ·
+            <template v-if="totalChapters > 0">
+              第 {{ Math.min(chapterIndex + 1, totalChapters) }} / {{ totalChapters }} 章
+            </template>
+            <template v-else>目录加载中...</template>
           </div>
         </div>
 
@@ -374,7 +378,7 @@ function onBrightnessInput(ev: Event) {
 
 .lc-glass-sheet-top,
 .lc-glass-sheet-bottom {
-  background: rgba(var(--lc-surface-rgb), 0.9);
+  background: rgba(var(--lc-surface-rgb), var(--rd-panel-alpha, 0.92));
   backdrop-filter: blur(22px) saturate(1.45);
   -webkit-backdrop-filter: blur(22px) saturate(1.45);
   color: var(--lc-text);
@@ -383,8 +387,14 @@ function onBrightnessInput(ev: Event) {
 
 .rm-topbar {
   position: relative;
+  z-index: 30;
   border-bottom: 1px solid var(--lc-border);
   box-shadow: var(--lc-shadow-sm);
+}
+
+.rm-bottom {
+  position: relative;
+  z-index: 10;
 }
 
 .rm-top-main {
@@ -500,10 +510,10 @@ function onBrightnessInput(ev: Event) {
   right: 12px;
   top: 52px;
   min-width: 196px;
-  max-height: 70vh;
+  max-height: calc(100vh - 115px);
   padding: 6px;
   border-radius: 14px;
-  background: rgba(var(--lc-surface-rgb), 0.96);
+  background: rgba(var(--lc-surface-rgb), 0.97);
   backdrop-filter: blur(24px);
   border: 1px solid var(--lc-glass-stroke);
   box-shadow: var(--lc-shadow-md);

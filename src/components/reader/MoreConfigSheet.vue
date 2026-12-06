@@ -221,7 +221,7 @@ function toggleDouble(checked: boolean) {
 }
 
 .more-sheet {
-  background: rgba(var(--lc-surface-rgb), 0.94);
+  background: rgba(var(--lc-surface-rgb), var(--rd-panel-alpha, 0.94));
   backdrop-filter: blur(24px) saturate(1.45);
   -webkit-backdrop-filter: blur(24px) saturate(1.45);
   border-top: 1px solid var(--lc-border);
