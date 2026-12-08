@@ -385,7 +385,7 @@ function registerIpcHandlers() {
   });
   ipcMain.handle(
     'chapters:content',
-    async (_e, bookUrl: string, chapterIndex: number, forceRefresh = false) => {
+    async (_e, bookUrl: string, chapterIndex: number, forceRefresh = false, silent = false) => {
       const book = store.getBook(bookUrl);
       if (!book) throw new Error('找不到书籍');
       let chapters = store.getChapters(bookUrl);
@@ -394,7 +394,7 @@ function registerIpcHandlers() {
       }
       const chapter = chapters[chapterIndex];
       if (!chapter) throw new Error(`章节索引 ${chapterIndex} 不存在`);
-      return bookEngine.fetchChapterContent(book, chapter, forceRefresh);
+      return bookEngine.fetchChapterContent(book, chapter, forceRefresh, 0, Boolean(silent));
     },
   );
   ipcMain.handle('chapters:cached-indices', (_e, bookUrl: string) =>
@@ -411,7 +411,7 @@ function registerIpcHandlers() {
       const hi = Math.min(chapters.length - 1, endIndex);
       for (let i = Math.max(0, startIndex); i <= hi; i++) {
         try {
-          await bookEngine.fetchChapterContent(book, chapters[i], false);
+          await bookEngine.fetchChapterContent(book, chapters[i], false, 0, true);
           done++;
         } catch {
           failed++;

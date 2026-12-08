@@ -59,8 +59,8 @@ const api: LegadoApi = {
   getChapters: (bookUrl) => ipcRenderer.invoke('chapters:list', bookUrl),
   refreshChapters: (bookUrl) => ipcRenderer.invoke('chapters:refresh', bookUrl),
   fetchBookInfo: (bookUrl) => ipcRenderer.invoke('books:fetch-info', bookUrl),
-  getChapterContent: (bookUrl, index, force) =>
-    ipcRenderer.invoke('chapters:content', bookUrl, index, force),
+  getChapterContent: (bookUrl, index, force, silent) =>
+    ipcRenderer.invoke('chapters:content', bookUrl, index, force, silent),
   getCachedChapterIndices: (bookUrl) => ipcRenderer.invoke('chapters:cached-indices', bookUrl),
   cacheChaptersBatch: (bookUrl, start, end) =>
     ipcRenderer.invoke('chapters:cache-batch', bookUrl, start, end),

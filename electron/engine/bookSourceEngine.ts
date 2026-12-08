@@ -513,7 +513,12 @@ export class BookSourceEngine {
     content: string,
     rawRule: string | undefined,
     ctx: RuleContext,
-    opts: { source: BookSource; parseJsonInputForJs?: boolean; extraGlobals?: Record<string, unknown> },
+    opts: {
+      source: BookSource;
+      parseJsonInputForJs?: boolean;
+      extraGlobals?: Record<string, unknown>;
+      silent?: boolean;
+    },
   ): Promise<string> {
     if (!rawRule || !rawRule.trim()) return '';
     if (!this.hasJsStep(rawRule)) {
@@ -539,6 +544,7 @@ export class BookSourceEngine {
           variables: ctx.variables,
           extraGlobals: opts.extraGlobals,
           mainWindow: this.mainWindow,
+          silent: opts.silent,
         });
         if (!res.ok) throw new Error(res.error || 'JS 字段规则执行失败');
         if (res.variables) Object.assign(ctx.variables, res.variables);
@@ -1165,6 +1171,7 @@ export class BookSourceEngine {
     chapter: BookChapter,
     forceRefresh = false,
     retryAttempt = 0,
+    silent = false,
   ): Promise<{
     rawContent: string;
     cleanText: string;
@@ -1258,6 +1265,7 @@ export class BookSourceEngine {
       let segment = await this.evalStringPipelineAsync(body, source.ruleContent.content, ctx, {
         source,
         extraGlobals: { title: chapter.title },
+        silent,
       });
 
       // Apply source-level replaceRegex
@@ -1305,7 +1313,7 @@ export class BookSourceEngine {
     if (!chapter.isVolume && !finalContent.trim() && !audioUrl && !videoUrl) {
       if (retryAttempt < 1) {
         await new Promise((r) => setTimeout(r, 450));
-        return this.fetchChapterContent(book, chapter, true, retryAttempt + 1);
+        return this.fetchChapterContent(book, chapter, true, retryAttempt + 1, silent);
       }
       throw new Error('书源返回内容为空，请点击刷新重试');
     }

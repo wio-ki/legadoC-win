@@ -10,10 +10,10 @@
       <div class="search-pill lc-surface">
         <Search :size="17" class="sp-icon" />
         <input
+          ref="searchInputRef"
           v-model="keyword"
           class="sp-input"
           placeholder="搜索书名、作者"
-          autofocus
           @focus="inputFocused = true"
           @keydown.enter="doSearch"
         />
@@ -39,7 +39,7 @@
           <span>精准搜索</span>
           <Check v-if="precisionSearch" :size="15" />
         </button>
-        <button class="sm-item" @click="menuOpen = false; store.subPage = 'sources'">
+        <button class="sm-item" @click="menuOpen = false; openSubPageFromSearch('sources')">
           <span>书源管理</span>
         </button>
         <div class="sm-sep" />
@@ -58,7 +58,7 @@
           <Check v-if="selectedGroup === g" :size="15" />
         </button>
         <div class="sm-sep" />
-        <button class="sm-item" @click="menuOpen = false; store.subPage = 'logs'">
+        <button class="sm-item" @click="menuOpen = false; openSubPageFromSearch('logs')">
           <span>日志</span>
         </button>
       </div>
@@ -76,7 +76,7 @@
             v-for="b in shelfMatches"
             :key="b.bookUrl"
             class="lc-chip"
-            @click="store.openBookInfo(b)"
+            @click="openResultBookInfo(b)"
           >
             <BookOpen :size="13" />
             <span>{{ b.name }}</span>
@@ -113,7 +113,7 @@
         <div style="font-size: 13px">
           {{ precisionSearch ? '当前开启了精准搜索，可点击右上角 ⋮ 关闭精准搜索重试' : '请确认书源已启用或更换关键词重试' }}
         </div>
-        <button class="lc-btn primary" @click="store.subPage = 'sources'">书源管理</button>
+        <button class="lc-btn primary" @click="openSubPageFromSearch('sources')">书源管理</button>
       </div>
 
       <div v-else class="res-list">
@@ -128,7 +128,7 @@
           v-for="item in displayedResults"
           :key="`${item.origin}_${item.bookUrl}`"
           class="item-search lc-surface"
-          @click="store.openBookInfo(item)"
+          @click="openResultBookInfo(item)"
         >
           <div class="is-cover">
             <BookCover
@@ -180,28 +180,86 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ArrowLeft, BookOpen, Check, MoreVertical, Search, X } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
-import type { SearchResultBook } from '../../shared/types';
+import type { Book, SearchResultBook } from '../../shared/types';
 import BookCover from '@/components/BookCover.vue';
 
 const store = useAppStore();
 const resultsScrollRef = ref<HTMLElement | null>(null);
-const keyword = ref(store.searchInitialQuery || '');
+const searchInputRef = ref<HTMLInputElement | null>(null);
 const searching = ref(false);
 const loadingMore = ref(false);
-const searched = ref(false);
-const currentPage = ref(1);
-const hasMore = ref(false);
-const manualStopped = ref(false);
 const inputFocused = ref(false);
 const menuOpen = ref(false);
-const precisionSearch = ref(false);
-const selectedGroup = ref('');
-const results = ref<SearchResultBook[]>([]);
 let activeSearchId = 0;
-let activeSearchKey = '';
+
+// 绑定到 store.searchSession，进入详情页/阅读页/书源管理后返回可原样恢复列表、页码与滚动进度
+const keyword = computed({
+  get: () => store.searchSession.keyword,
+  set: (v: string) => {
+    store.searchSession.keyword = v;
+  },
+});
+const searched = computed({
+  get: () => store.searchSession.searched,
+  set: (v: boolean) => {
+    store.searchSession.searched = v;
+  },
+});
+const currentPage = computed({
+  get: () => store.searchSession.currentPage,
+  set: (v: number) => {
+    store.searchSession.currentPage = v;
+  },
+});
+const hasMore = computed({
+  get: () => store.searchSession.hasMore,
+  set: (v: boolean) => {
+    store.searchSession.hasMore = v;
+  },
+});
+const manualStopped = computed({
+  get: () => store.searchSession.manualStopped,
+  set: (v: boolean) => {
+    store.searchSession.manualStopped = v;
+  },
+});
+const precisionSearch = computed({
+  get: () => store.searchSession.precisionSearch,
+  set: (v: boolean) => {
+    store.searchSession.precisionSearch = v;
+  },
+});
+const selectedGroup = computed({
+  get: () => store.searchSession.selectedGroup,
+  set: (v: string) => {
+    store.searchSession.selectedGroup = v;
+  },
+});
+const results = computed({
+  get: () => store.searchSession.results,
+  set: (v: SearchResultBook[]) => {
+    store.searchSession.results = v;
+  },
+});
+
+function saveScrollPosition() {
+  if (resultsScrollRef.value) {
+    store.searchSession.scrollTop = resultsScrollRef.value.scrollTop;
+  }
+}
+
+function openResultBookInfo(bookOrResult: Book | SearchResultBook) {
+  saveScrollPosition();
+  store.openBookInfo(bookOrResult);
+}
+
+function openSubPageFromSearch(target: 'sources' | 'logs') {
+  saveScrollPosition();
+  store.pushSubPage(target);
+}
 
 const enabledSources = computed(() =>
   store.bookSources.filter((s) => s.enabled && s.searchUrl),
@@ -282,6 +340,8 @@ function itemLabels(item: SearchResultBook): string[] {
 
 function clearInput() {
   activeSearchId++;
+  store.searchSession.activeSearchKey = '';
+  store.searchSession.scrollTop = 0;
   keyword.value = '';
   searched.value = false;
   searching.value = false;
@@ -367,7 +427,8 @@ async function doSearch() {
     return;
   }
   const sessionId = ++activeSearchId;
-  activeSearchKey = q;
+  store.searchSession.activeSearchKey = q;
+  store.searchSession.scrollTop = 0;
   inputFocused.value = false;
   manualStopped.value = false;
   searching.value = true;
@@ -399,7 +460,8 @@ async function doSearch() {
 }
 
 async function loadMore(manual = false) {
-  if (!activeSearchKey || searching.value || loadingMore.value || !hasMore.value) return;
+  const activeKey = store.searchSession.activeSearchKey;
+  if (!activeKey || searching.value || loadingMore.value || !hasMore.value) return;
   if (!manual && manualStopped.value) return;
   if (manual) manualStopped.value = false;
 
@@ -410,7 +472,7 @@ async function loadMore(manual = false) {
     const sourceUrls = selectedGroup.value
       ? activeTargetSources.value.map((s) => s.bookSourceUrl)
       : undefined;
-    const incoming = await window.legado.searchBooks(activeSearchKey, { sourceUrls, page: nextPage });
+    const incoming = await window.legado.searchBooks(activeKey, { sourceUrls, page: nextPage });
     if (sessionId !== activeSearchId) return;
     currentPage.value = nextPage;
     if (incoming.length === 0) {
@@ -434,7 +496,9 @@ async function loadMore(manual = false) {
 
 function onResultsScroll(ev: Event) {
   const el = ev.target as HTMLElement | null;
-  if (!el || manualStopped.value || searching.value || loadingMore.value || !hasMore.value) return;
+  if (!el) return;
+  store.searchSession.scrollTop = el.scrollTop;
+  if (manualStopped.value || searching.value || loadingMore.value || !hasMore.value) return;
   const remaining = el.scrollHeight - (el.scrollTop + el.clientHeight);
   if (remaining <= 280) {
     void loadMore(false);
@@ -446,8 +510,41 @@ async function clearHistory() {
 }
 
 onMounted(() => {
-  if (keyword.value.trim()) void doSearch();
+  if (store.searchSession.searched) {
+    // 从详情页/阅读页返回：直接复用已缓存结果并还原精确滚动位置，不重新搜索
+    const savedScroll = store.searchSession.scrollTop;
+    void nextTick(() => {
+      if (resultsScrollRef.value) {
+        resultsScrollRef.value.scrollTop = savedScroll;
+      }
+      requestAnimationFrame(() => {
+        if (resultsScrollRef.value && savedScroll > 0) {
+          resultsScrollRef.value.scrollTop = savedScroll;
+        }
+      });
+    });
+    return;
+  }
+  if (keyword.value.trim()) {
+    void doSearch();
+  } else {
+    void nextTick(() => searchInputRef.value?.focus());
+  }
 });
+
+onBeforeUnmount(() => {
+  saveScrollPosition();
+  activeSearchId++;
+});
+
+watch(
+  () => store.searchTriggerSeq,
+  () => {
+    if (!store.searchSession.searched && keyword.value.trim()) {
+      void doSearch();
+    }
+  },
+);
 </script>
 
 <style scoped>

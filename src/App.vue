@@ -42,15 +42,27 @@
     <CommandPalette />
     <SourceWebViewSheet :sheet="activeSourceSheet" @close="activeSourceSheet = null" />
 
-    <!-- 全局玻璃 Toast 通知 -->
-    <div class="toast-stack" aria-live="polite">
+    <!-- 全局玻璃 Toast 通知（支持自动换行、限宽、去重与手动关闭） -->
+    <div class="toast-stack" role="region" aria-label="通知" aria-live="polite">
       <div
         v-for="t in store.toasts"
         :key="t.id"
         class="toast-pill lc-glass-pill"
         :class="t.kind"
+        @mouseenter="store.pauseToastTimer(t.id)"
+        @mouseleave="store.resumeToastTimer(t.id)"
+        @focusin="store.pauseToastTimer(t.id)"
+        @focusout="store.resumeToastTimer(t.id)"
       >
-        {{ t.text }}
+        <span class="toast-text">{{ t.text }}</span>
+        <button
+          type="button"
+          class="toast-close"
+          aria-label="关闭通知"
+          @click="store.dismissToast(t.id)"
+        >
+          ×
+        </button>
       </div>
     </div>
   </div>
@@ -153,6 +165,7 @@ onBeforeUnmount(() => {
   top: calc(var(--lc-titlebar-h, 40px) + 12px);
   left: 50%;
   transform: translateX(-50%);
+  width: min(560px, calc(100vw - 32px));
   z-index: 120;
   display: flex;
   flex-direction: column;
@@ -162,9 +175,53 @@ onBeforeUnmount(() => {
 }
 
 .toast-pill {
-  padding: 8px 16px;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 100%;
+  padding: 9px 12px 9px 16px;
+  border-radius: 16px;
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.45;
+  text-align: left;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.toast-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.toast-close {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin-top: -1px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.toast-close:hover,
+.toast-close:focus-visible {
+  opacity: 1;
+  background: rgba(128, 128, 128, 0.16);
 }
 
 .toast-pill.success {
@@ -173,5 +230,11 @@ onBeforeUnmount(() => {
 
 .toast-pill.error {
   color: var(--lc-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-pill {
+    transition: none;
+  }
 }
 </style>

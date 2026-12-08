@@ -1539,7 +1539,7 @@ async function preloadNextChapter(nextIdx: number) {
   inFlightPreloadKey = key;
   const run = (async () => {
     try {
-      const res = await window.legado.getChapterContent(targetBookUrl, nextIdx, false);
+      const res = await window.legado.getChapterContent(targetBookUrl, nextIdx, false, true);
       if (
         myToken !== preloadToken ||
         !book.value ||

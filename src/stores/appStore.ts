@@ -48,13 +48,42 @@ export interface ToastItem {
   id: number;
   text: string;
   kind: 'info' | 'success' | 'error';
+  duration: number;
+}
+
+export interface SearchSessionState {
+  keyword: string;
+  activeSearchKey: string;
+  searched: boolean;
+  currentPage: number;
+  hasMore: boolean;
+  manualStopped: boolean;
+  precisionSearch: boolean;
+  selectedGroup: string;
+  results: SearchResultBook[];
+  scrollTop: number;
+}
+
+function createEmptySearchSession(initialQuery = ''): SearchSessionState {
+  return {
+    keyword: initialQuery,
+    activeSearchKey: '',
+    searched: false,
+    currentPage: 1,
+    hasMore: false,
+    manualStopped: false,
+    precisionSearch: false,
+    selectedGroup: '',
+    results: [],
+    scrollTop: 0,
+  };
 }
 
 export const useAppStore = defineStore('app', () => {
   const ready = ref(false);
   const activeTab = ref<MainTab>('bookshelf');
   const subPage = ref<SubPage>(null);
-  const previousSubPage = ref<SubPage>(null);
+  const subPageStack = ref<SubPage[]>([]);
   const activeBookUrl = ref<string | null>(null);
   const activeBookInfo = ref<Book | SearchResultBook | null>(null);
   const shelfMultiSelect = ref(false);
@@ -63,6 +92,8 @@ export const useAppStore = defineStore('app', () => {
   const isMaximized = ref(false);
   const commandPaletteOpen = ref(false);
   const searchInitialQuery = ref('');
+  const searchTriggerSeq = ref(0);
+  const searchSession = ref<SearchSessionState>(createEmptySearchSession());
   const aiInitialPrefill = ref('');
   const aiInitialContext = ref<{ bookUrl?: string; bookName?: string; chapterTitle?: string } | null>(null);
 
@@ -189,12 +220,85 @@ export const useAppStore = defineStore('app', () => {
     root.style.setProperty('--rd-panel-alpha', panelAlpha.toFixed(2));
   }
 
+  const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  const recentToastTimestamps = new Map<string, number>();
+
+  function clearToastTimer(id: number) {
+    const t = toastTimers.get(id);
+    if (t !== undefined) {
+      clearTimeout(t);
+      toastTimers.delete(id);
+    }
+  }
+
+  function dismissToast(id: number) {
+    clearToastTimer(id);
+    toasts.value = toasts.value.filter((t) => t.id !== id);
+  }
+
+  function scheduleToastDismiss(id: number, duration: number) {
+    clearToastTimer(id);
+    toastTimers.set(
+      id,
+      setTimeout(() => {
+        dismissToast(id);
+      }, duration),
+    );
+  }
+
+  function pauseToastTimer(id: number) {
+    clearToastTimer(id);
+  }
+
+  function resumeToastTimer(id: number) {
+    const item = toasts.value.find((t) => t.id === id);
+    if (!item) return;
+    scheduleToastDismiss(id, Math.min(item.duration, 2400));
+  }
+
   function toast(text: string, kind: ToastItem['kind'] = 'info', duration = 2600) {
-    const id = Date.now() + Math.random();
-    toasts.value.push({ id, text, kind });
-    setTimeout(() => {
-      toasts.value = toasts.value.filter((t) => t.id !== id);
-    }, duration);
+    const cleaned = String(text ?? '').trim();
+    if (!cleaned) return;
+    const now = Date.now();
+
+    // 正在显示的同文案通知：直接刷新计时，避免重复堆叠刷屏
+    const existing = toasts.value.find((t) => t.text === cleaned);
+    if (existing) {
+      existing.kind = kind;
+      existing.duration = duration;
+      scheduleToastDismiss(existing.id, duration);
+      return;
+    }
+
+    // 1.2s 内同文案刚弹出过则去重抑制
+    const lastTs = recentToastTimestamps.get(cleaned) || 0;
+    if (now - lastTs < 1200) return;
+    recentToastTimestamps.set(cleaned, now);
+    if (recentToastTimestamps.size > 40) {
+      for (const [k, ts] of recentToastTimestamps) {
+        if (now - ts > 10000) recentToastTimestamps.delete(k);
+      }
+    }
+
+    // 最多同时展示 3 条，超出时移除最早一条
+    while (toasts.value.length >= 3) {
+      const oldest = toasts.value[0];
+      if (oldest) dismissToast(oldest.id);
+      else break;
+    }
+
+    const id = now + Math.random();
+    toasts.value.push({ id, text: cleaned, kind, duration });
+    scheduleToastDismiss(id, duration);
+
+    const docWithNotify = document as Document & { ariaNotify?: (msg: string) => void };
+    if (typeof docWithNotify.ariaNotify === 'function') {
+      try {
+        docWithNotify.ariaNotify(cleaned);
+      } catch {
+        // ignore unsupported environments
+      }
+    }
   }
 
   async function bootstrap() {
@@ -351,56 +455,68 @@ export const useAppStore = defineStore('app', () => {
     readRecordDaily.value = data.daily;
   }
 
+  function resetSearchSession(initialQuery = '') {
+    searchSession.value = createEmptySearchSession(initialQuery);
+  }
+
+  function pushSubPage(target: Exclude<SubPage, null>) {
+    if (subPage.value === target) return;
+    if (subPageStack.value[subPageStack.value.length - 1] === target) {
+      subPageStack.value.pop();
+      subPage.value = target;
+      return;
+    }
+    if (subPage.value !== null) {
+      subPageStack.value.push(subPage.value);
+    }
+    subPage.value = target;
+  }
+
   function openReader(bookUrl: string) {
     activeBookUrl.value = bookUrl;
-    previousSubPage.value = subPage.value;
-    subPage.value = 'reader';
+    pushSubPage('reader');
   }
 
   function openBookInfo(bookOrResult: Book | SearchResultBook) {
     activeBookInfo.value = bookOrResult;
-    previousSubPage.value = subPage.value === 'book_info' ? previousSubPage.value : subPage.value;
-    subPage.value = 'book_info';
+    pushSubPage('book_info');
   }
 
   function openSearch(query = '') {
     searchInitialQuery.value = query;
-    previousSubPage.value = null;
+    resetSearchSession(query);
+    if (query.trim()) searchTriggerSeq.value++;
+    subPageStack.value = [];
     subPage.value = 'search';
   }
 
   function openAiCenter(prefill = '', context?: { bookUrl?: string; bookName?: string; chapterTitle?: string }) {
     aiInitialPrefill.value = prefill;
     aiInitialContext.value = context || null;
-    previousSubPage.value = subPage.value;
-    subPage.value = 'ai_center';
+    pushSubPage('ai_center');
   }
 
   function closeSubPage() {
-    if (subPage.value === 'book_info' && previousSubPage.value === 'search') {
-      subPage.value = 'search';
-      previousSubPage.value = null;
-      return;
+    const leaving = subPage.value;
+    const prev = subPageStack.value.pop() ?? null;
+    subPage.value = prev;
+    if (leaving === 'search' && prev === null) {
+      resetSearchSession('');
     }
-    if (subPage.value === 'book_info' && previousSubPage.value === 'reader') {
-      subPage.value = 'reader';
-      previousSubPage.value = null;
-      return;
-    }
-    subPage.value = null;
-    previousSubPage.value = null;
   }
 
   function switchTab(tab: MainTab) {
     activeTab.value = tab;
     subPage.value = null;
+    subPageStack.value = [];
+    resetSearchSession('');
   }
 
   return {
     ready,
     activeTab,
     subPage,
-    previousSubPage,
+    subPageStack,
     activeBookUrl,
     activeBookInfo,
     activeBook,
@@ -413,6 +529,10 @@ export const useAppStore = defineStore('app', () => {
     toggleMiniMode,
     toggleFullscreen,
     searchInitialQuery,
+    searchTriggerSeq,
+    searchSession,
+    resetSearchSession,
+    pushSubPage,
     aiInitialPrefill,
     aiInitialContext,
     settings,
@@ -445,6 +565,9 @@ export const useAppStore = defineStore('app', () => {
     wallpaperUrl,
     applyThemeToDom,
     toast,
+    dismissToast,
+    pauseToastTimer,
+    resumeToastTimer,
     bootstrap,
     saveSettings,
     reloadBooks,

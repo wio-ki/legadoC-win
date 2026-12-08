@@ -30,6 +30,7 @@ await esbuild.build({
     'electron/engine/ruleParser.ts',
     'electron/engine/localBookParser.ts',
     'electron/engine/bookSourceEngine.ts',
+    'electron/engine/legadoJsRuntime.ts',
     'electron/engine/bookTools.ts',
     'electron/engine/ttsScriptEngine.ts',
     'electron/engine/ttsEngine.ts',
@@ -83,6 +84,10 @@ const {
 
 const { BookSourceEngine } = await import(
   `file:///${path.join(tmpDir, 'engine/bookSourceEngine.js').replace(/\\/g, '/')}`
+);
+
+const { LegadoJsRuntime } = await import(
+  `file:///${path.join(tmpDir, 'engine/legadoJsRuntime.js').replace(/\\/g, '/')}`
 );
 
 const { BookToolsService } = await import(
@@ -695,4 +700,55 @@ test('postProcessChapter accurately extracts novel inline images with width/heig
   assert.equal(resAudio.videoUrl, undefined);
   assert.equal(resAudio.updatedBook?.mediaType, 1);
   assert.equal(resAudio.updatedBook?.type, 32);
+});
+
+test('LegadoJsRuntime suppresses silent preload toasts and collapses raw upstream proxyconnect errors', async () => {
+  const store = new LegadoStore(path.join(tmpDir, 'toast-sanitize-db'));
+  const runtime = new LegadoJsRuntime(store);
+  const emitted = [];
+  const fakeWin = {
+    isDestroyed: () => false,
+    webContents: {
+      send: (channel, payload) => emitted.push({ channel, payload }),
+    },
+  };
+  const src = {
+    bookSourceUrl: 'https://demo.source',
+    bookSourceName: '测试书源',
+    bookSourceType: 0,
+    enabled: true,
+    enabledExplore: false,
+    customOrder: 0,
+    weight: 0,
+    lastUpdateTime: 0,
+  };
+
+  const noisyErr =
+    'Get "https://api.example.com/?version_name=6.6.5.32&device_brand=Xiaomi&cdid=d4823f0e": proxyconnect tcp: dial tcp 219.154.201.122:6666: connect: connection refused';
+
+  // 1) Foreground noisy proxyconnect error -> collapsed into friendly message
+  const fg = await runtime.execute({
+    source: src,
+    code: `java.toast(${JSON.stringify(noisyErr)}); java.toast('正常短提示');`,
+    mainWindow: fakeWin,
+    silent: false,
+  });
+  assert.equal(fg.ok, true);
+  assert.equal(fg.toasts.length, 2);
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[0].channel, 'source:toast');
+  assert.equal(emitted[0].payload.message, '书源服务端代理连接异常，建议切换书源线路或稍后重试');
+  assert.equal(emitted[1].payload.message, '正常短提示');
+
+  // 2) Silent background preload -> no IPC toast sent to mainWindow
+  emitted.length = 0;
+  const bg = await runtime.execute({
+    source: src,
+    code: `java.toast(${JSON.stringify(noisyErr)});`,
+    mainWindow: fakeWin,
+    silent: true,
+  });
+  assert.equal(bg.ok, true);
+  assert.equal(bg.toasts.length, 1);
+  assert.equal(emitted.length, 0);
 });

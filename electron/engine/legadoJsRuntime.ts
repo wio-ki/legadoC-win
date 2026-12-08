@@ -25,6 +25,8 @@ export interface JsExecutionOptions {
   extraGlobals?: Record<string, unknown>;
   timeoutMs?: number;
   mainWindow?: BrowserWindow | null;
+  /** 静默模式（后台 N+1 预加载 / 批量缓存等）：仅记录日志，不向主窗口弹出 java.toast */
+  silent?: boolean;
 }
 
 export interface JsBatchExecutionOptions {
@@ -36,6 +38,45 @@ export interface JsBatchExecutionOptions {
   book?: Partial<Book>;
   variables?: Record<string, string>;
   mainWindow?: BrowserWindow | null;
+  silent?: boolean;
+}
+
+function sanitizeSourceToastMessage(raw: string): { display: string; collapsed: boolean } {
+  const normalized = raw.replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return { display: '', collapsed: false };
+
+  const isRawTransportError =
+    /proxyconnect\s+tcp:|dial\s+tcp\s+[\d.:]+|connect:\s*connection\s+refused|i\/o\s+timeout|context\s+deadline\s+exceeded|unexpected\s+EOF|tls:\s+/i.test(
+      normalized,
+    ) ||
+    (/^(?:Get|Post|Put|Delete|Head)\s+"https?:\/\//i.test(normalized) && normalized.length > 90);
+
+  if (isRawTransportError) {
+    if (/proxyconnect|dial\s+tcp|connection\s+refused/i.test(normalized)) {
+      return {
+        display: '书源服务端代理连接异常，建议切换书源线路或稍后重试',
+        collapsed: true,
+      };
+    }
+    if (/timeout|deadline\s+exceeded/i.test(normalized)) {
+      return {
+        display: '书源服务端请求超时，建议切换书源线路或重试',
+        collapsed: true,
+      };
+    }
+    return {
+      display: '书源服务端网络异常，请稍后重试或切换线路',
+      collapsed: true,
+    };
+  }
+
+  if (normalized.length > 220) {
+    return {
+      display: `${normalized.slice(0, 220).trimEnd()}…`,
+      collapsed: true,
+    };
+  }
+  return { display: normalized, collapsed: false };
 }
 
 export interface JsExecutionOutcome {
@@ -302,6 +343,7 @@ export class LegadoJsRuntime {
       book: opts.book,
       variables: opts.variables,
       mainWindow: opts.mainWindow,
+      silent: opts.silent,
       batchItems: opts.items,
       itemCode: cleanItemCode,
     });
@@ -431,11 +473,21 @@ export class LegadoJsRuntime {
             const msg = String(payload.message ?? '').trim();
             if (msg) {
               toasts.push(msg);
-              if (opts.mainWindow && !opts.mainWindow.isDestroyed()) {
-                opts.mainWindow.webContents.send('source:toast', {
-                  message: msg,
-                  long: Boolean(payload.long),
-                });
+              const { display, collapsed } = sanitizeSourceToastMessage(msg);
+              if (opts.silent) {
+                log.info(`[source:${opts.source.bookSourceName}] (silent toast) ${msg.slice(0, 400)}`);
+              } else {
+                if (collapsed) {
+                  log.warn(
+                    `[source:${opts.source.bookSourceName}] 书源原始提示已收敛: ${msg.slice(0, 500)}`,
+                  );
+                }
+                if (display && opts.mainWindow && !opts.mainWindow.isDestroyed()) {
+                  opts.mainWindow.webContents.send('source:toast', {
+                    message: display,
+                    long: Boolean(payload.long),
+                  });
+                }
               }
             }
             return replyRpc({ value: true });

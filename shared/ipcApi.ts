@@ -197,7 +197,12 @@ export interface LegadoApi {
   getChapters(bookUrl: string): Promise<BookChapter[]>;
   refreshChapters(bookUrl: string): Promise<BookChapter[]>;
   fetchBookInfo(bookUrl: string): Promise<Book>;
-  getChapterContent(bookUrl: string, chapterIndex: number, forceRefresh?: boolean): Promise<ChapterContentResponse>;
+  getChapterContent(
+    bookUrl: string,
+    chapterIndex: number,
+    forceRefresh?: boolean,
+    silent?: boolean,
+  ): Promise<ChapterContentResponse>;
   getCachedChapterIndices(bookUrl: string): Promise<number[]>;
   cacheChaptersBatch(bookUrl: string, startIndex: number, endIndex: number): Promise<{ done: number; failed: number }>;
   searchInBook(bookUrl: string, query: string, opts?: { isRegex?: boolean }): Promise<Array<{ chapterIndex: number; chapterTitle: string; paragraphIndex: number; snippet: string; matchText: string }>>;

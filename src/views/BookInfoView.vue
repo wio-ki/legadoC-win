@@ -43,7 +43,7 @@
         <button class="bi-menu-item" @click="exportBook('txt')">导出 TXT</button>
         <button class="bi-menu-item" @click="exportBook('zip')">导出离线包 (TXT-ZIP)</button>
         <button class="bi-menu-item" @click="clearCache">清理缓存</button>
-        <button class="bi-menu-item" @click="moreOpen = false; store.subPage = 'logs'">日志</button>
+        <button class="bi-menu-item" @click="moreOpen = false; store.pushSubPage('logs')">日志</button>
       </div>
     </header>
 
