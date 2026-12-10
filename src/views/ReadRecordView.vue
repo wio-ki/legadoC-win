@@ -1,5 +1,5 @@
 <template>
-  <div class="stat-page lc-scroll">
+  <div ref="statPageRef" class="stat-page lc-scroll" @scroll.passive="onStatScroll">
     <div class="stat-summary">
       <div class="stat-card lc-surface">
         <div class="sc-label">累计阅读时长</div>
@@ -56,13 +56,32 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useAppStore } from '@/stores/appStore';
 
 const store = useAppStore();
+const statPageRef = ref<HTMLElement | null>(null);
+
+function onStatScroll(ev: Event) {
+  const el = ev.target as HTMLElement | null;
+  if (el) store.readRecordScrollTop = el.scrollTop;
+}
 
 onMounted(() => {
+  const savedScroll = store.readRecordScrollTop;
+  if (savedScroll > 0) {
+    void nextTick(() => {
+      if (statPageRef.value) statPageRef.value.scrollTop = savedScroll;
+      requestAnimationFrame(() => {
+        if (statPageRef.value) statPageRef.value.scrollTop = savedScroll;
+      });
+    });
+  }
   store.reloadReadRecords();
+});
+
+onBeforeUnmount(() => {
+  if (statPageRef.value) store.readRecordScrollTop = statPageRef.value.scrollTop;
 });
 
 const totalMs = computed(() => store.readRecords.reduce((acc, r) => acc + (r.readTime || 0), 0));

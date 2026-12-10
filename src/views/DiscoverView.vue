@@ -12,6 +12,15 @@
 
         <div class="mod-tb-actions">
           <button
+            v-if="currentSource && selectedCatUrl"
+            class="lc-icon-btn"
+            title="刷新当前分类"
+            :disabled="loading"
+            @click="refreshCurrentCategory"
+          >
+            <RefreshCw :size="17" :class="{ spin: loading }" />
+          </button>
+          <button
             v-if="currentSource"
             class="lc-icon-btn"
             title="搜索本源"
@@ -50,11 +59,11 @@
           <button
             v-if="currentSource"
             class="dm-item"
-            @click="moreMenuOpen = false; selectSource(currentSource.bookSourceUrl)"
+            @click="moreMenuOpen = false; selectSource(currentSource.bookSourceUrl, true)"
           >
             <span>重载书源发现</span>
           </button>
-          <button class="dm-item" @click="moreMenuOpen = false; store.subPage = 'sources'">
+          <button class="dm-item" @click="moreMenuOpen = false; openSubPageFromDiscover('sources')">
             <span>书源管理</span>
           </button>
         </div>
@@ -122,11 +131,11 @@
       </section>
 
       <!-- 书籍流（支持 列表 / 2列 / 3列，点击打开 BookInfoView 书籍详情页） -->
-      <div class="disc-body lc-scroll">
+      <div ref="discBodyRef" class="disc-body lc-scroll" @scroll.passive="onModernScroll">
         <div v-if="filteredSources.length === 0" class="lc-empty">
           <Compass :size="44" stroke-width="1.4" />
           <div>暂无启用发现的书源</div>
-          <button class="lc-btn primary" @click="store.subPage = 'sources'">去导入书源</button>
+          <button class="lc-btn primary" @click="openSubPageFromDiscover('sources')">去导入书源</button>
         </div>
         <div v-else-if="loading" class="lc-empty">正在加载发现书籍...</div>
         <div v-else-if="books.length === 0" class="lc-empty">
@@ -143,7 +152,7 @@
             v-for="b in books"
             :key="b.bookUrl"
             class="disc-book lc-surface"
-            @click="store.openBookInfo(b)"
+            @click="openDiscoverBookInfo(b)"
           >
             <BookCover
               :compact="store.settings.discoverLayout === 'list'"
@@ -177,7 +186,7 @@
         <button class="lc-btn sm" @click="toggleDiscoverMode">切换现代发现</button>
       </header>
 
-      <div class="classic-list lc-scroll">
+      <div ref="classicListRef" class="classic-list lc-scroll" @scroll.passive="onClassicScroll">
         <div v-for="src in filteredSources" :key="src.bookSourceUrl" class="classic-card lc-surface">
           <div class="cc-head" @click="toggleClassicSource(src.bookSourceUrl)">
             <div class="cc-title">
@@ -246,14 +255,14 @@
     <SourceLoginDialog
       v-model:open="loginDialogOpen"
       :source="loginTargetSource"
-      @refresh-explore="selectedSourceUrl && selectSource(selectedSourceUrl)"
+      @refresh-explore="selectedSourceUrl && selectSource(selectedSourceUrl, true)"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
-import { Check, ChevronDown, Compass, KeyRound, MoreVertical, Search } from 'lucide-vue-next';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { Check, ChevronDown, Compass, KeyRound, MoreVertical, RefreshCw, Search } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
 import type { BookSource, SearchResultBook } from '../../shared/types';
 import type { ExploreCategoryDto } from '../../shared/ipcApi';
@@ -261,22 +270,166 @@ import BookCover from '@/components/BookCover.vue';
 import GlassDialog from '@/components/GlassDialog.vue';
 import SourceLoginDialog from '@/components/SourceLoginDialog.vue';
 
+const MAX_PAGE_CACHE_ENTRIES = 100;
+
 const store = useAppStore();
-const sourceFilter = ref('');
-const selectedSourceUrl = ref('');
-const expandedClassicUrl = ref('');
-const categories = ref<ExploreCategoryDto[]>([]);
-const exploreForm = reactive<Record<string, string>>({});
-const selectedCatUrl = ref('');
-const books = ref<SearchResultBook[]>([]);
+const discBodyRef = ref<HTMLElement | null>(null);
+const classicListRef = ref<HTMLElement | null>(null);
+
+// 全部绑定到 Pinia discoverSession：切换底栏标签、进入书籍详情/阅读页/书源管理后返回可 0ms 原样恢复
+const sourceFilter = computed({
+  get: () => store.discoverSession.sourceFilter,
+  set: (v: string) => {
+    store.discoverSession.sourceFilter = v;
+  },
+});
+const selectedSourceUrl = computed({
+  get: () => store.discoverSession.selectedSourceUrl,
+  set: (v: string) => {
+    store.discoverSession.selectedSourceUrl = v;
+  },
+});
+const expandedClassicUrl = computed({
+  get: () => store.discoverSession.expandedClassicUrl,
+  set: (v: string) => {
+    store.discoverSession.expandedClassicUrl = v;
+  },
+});
+const categories = computed({
+  get: () => store.discoverSession.categories,
+  set: (v: ExploreCategoryDto[]) => {
+    store.discoverSession.categories = v;
+  },
+});
+const exploreForm = store.discoverSession.exploreForm;
+const selectedCatUrl = computed({
+  get: () => store.discoverSession.selectedCatUrl,
+  set: (v: string) => {
+    store.discoverSession.selectedCatUrl = v;
+  },
+});
+const books = computed({
+  get: () => store.discoverSession.books,
+  set: (v: SearchResultBook[]) => {
+    store.discoverSession.books = v;
+  },
+});
+const page = computed({
+  get: () => store.discoverSession.page,
+  set: (v: number) => {
+    store.discoverSession.page = v;
+  },
+});
+const catsExpanded = computed({
+  get: () => store.discoverSession.catsExpanded,
+  set: (v: boolean) => {
+    store.discoverSession.catsExpanded = v;
+  },
+});
+
 const loadingCats = ref(false);
 const loading = ref(false);
-const page = ref(1);
-const catsExpanded = ref(false);
 const moreMenuOpen = ref(false);
 const sourcePickerOpen = ref(false);
 const loginDialogOpen = ref(false);
 const loginTargetSource = ref<BookSource | null>(null);
+
+let activeCatFetchSeq = 0;
+let activeSourceFetchSeq = 0;
+
+function makeCatKey(sourceUrl: string, catUrl: string): string {
+  return `${sourceUrl}::${catUrl}`;
+}
+
+function makePageKey(sourceUrl: string, catUrl: string, pageNum: number): string {
+  return `${sourceUrl}::${catUrl}::${pageNum}`;
+}
+
+function prunePageCache() {
+  const cache = store.discoverSession.pageCache;
+  const entries = Object.entries(cache);
+  if (entries.length <= MAX_PAGE_CACHE_ENTRIES) return;
+  entries.sort((a, b) => a[1].ts - b[1].ts);
+  const removeCount = entries.length - MAX_PAGE_CACHE_ENTRIES;
+  for (let i = 0; i < removeCount; i++) {
+    delete cache[entries[i][0]];
+  }
+}
+
+function setExploreFormSnapshot(next: Record<string, string>) {
+  for (const k of Object.keys(exploreForm)) {
+    delete exploreForm[k];
+  }
+  Object.assign(exploreForm, next);
+}
+
+function saveCurrentScrollPosition() {
+  if (discBodyRef.value) {
+    const top = discBodyRef.value.scrollTop;
+    store.discoverSession.scrollTop = top;
+    if (selectedSourceUrl.value && selectedCatUrl.value) {
+      const key = makePageKey(selectedSourceUrl.value, selectedCatUrl.value, page.value);
+      const cached = store.discoverSession.pageCache[key];
+      if (cached) {
+        cached.scrollTop = top;
+      }
+    }
+  }
+  if (classicListRef.value) {
+    store.discoverSession.classicScrollTop = classicListRef.value.scrollTop;
+  }
+}
+
+function restoreScrollPosition(targetScroll?: number) {
+  const modernTarget = targetScroll ?? store.discoverSession.scrollTop;
+  const classicTarget = store.discoverSession.classicScrollTop;
+  void nextTick(() => {
+    if (discBodyRef.value) discBodyRef.value.scrollTop = modernTarget;
+    if (classicListRef.value) classicListRef.value.scrollTop = classicTarget;
+    requestAnimationFrame(() => {
+      if (discBodyRef.value) discBodyRef.value.scrollTop = modernTarget;
+      if (classicListRef.value) classicListRef.value.scrollTop = classicTarget;
+    });
+  });
+}
+
+function onModernScroll(ev: Event) {
+  const el = ev.target as HTMLElement | null;
+  if (!el) return;
+  store.discoverSession.scrollTop = el.scrollTop;
+  if (selectedSourceUrl.value && selectedCatUrl.value) {
+    const key = makePageKey(selectedSourceUrl.value, selectedCatUrl.value, page.value);
+    const cached = store.discoverSession.pageCache[key];
+    if (cached) cached.scrollTop = el.scrollTop;
+  }
+}
+
+function onClassicScroll(ev: Event) {
+  const el = ev.target as HTMLElement | null;
+  if (el) store.discoverSession.classicScrollTop = el.scrollTop;
+}
+
+function openDiscoverBookInfo(b: SearchResultBook) {
+  saveCurrentScrollPosition();
+  store.openBookInfo(b);
+}
+
+function openSubPageFromDiscover(target: 'sources') {
+  saveCurrentScrollPosition();
+  store.pushSubPage(target);
+}
+
+function syncSourceCacheMeta() {
+  const srcUrl = selectedSourceUrl.value;
+  if (!srcUrl) return;
+  const cached = store.discoverSession.sourceCategoriesCache[srcUrl];
+  if (cached) {
+    cached.lastCatUrl = selectedCatUrl.value;
+    cached.lastPage = page.value;
+    cached.exploreForm = { ...exploreForm };
+    cached.ts = Date.now();
+  }
+}
 
 const filteredSources = computed(() => {
   const q = sourceFilter.value.trim().toLowerCase();
@@ -321,6 +474,7 @@ function openSourceLogin(src: BookSource) {
 }
 
 function searchCurrentSource() {
+  saveCurrentScrollPosition();
   store.openSearch('');
 }
 
@@ -334,48 +488,98 @@ function cycleDiscoverLayout() {
 
 function toggleDiscoverMode() {
   moreMenuOpen.value = false;
+  saveCurrentScrollPosition();
   const next = store.settings.discoverMode === 'classic' ? 'modern' : 'classic';
   void store.saveSettings({ discoverMode: next });
+  restoreScrollPosition();
 }
 
 async function pickSourceFromDialog(url: string) {
   sourcePickerOpen.value = false;
-  await selectSource(url);
+  if (url === selectedSourceUrl.value && categories.value.length > 0) return;
+  await selectSource(url, false);
 }
 
-async function selectSource(url: string) {
+async function selectSource(url: string, force = false) {
+  saveCurrentScrollPosition();
+  syncSourceCacheMeta();
+
+  if (force) {
+    store.invalidateDiscoverSourceCache(url, true);
+  }
+
   selectedSourceUrl.value = url;
+  catsExpanded.value = false;
+
+  const cachedSrc = !force ? store.discoverSession.sourceCategoriesCache[url] : undefined;
+  if (cachedSrc && cachedSrc.categories.length > 0) {
+    categories.value = cachedSrc.categories;
+    setExploreFormSnapshot(cachedSrc.exploreForm);
+    loadingCats.value = false;
+    const targetCatUrl =
+      cachedSrc.lastCatUrl ||
+      cachedSrc.categories.find((c) => (!c.type || c.type === 'link') && c.url && !c.url.includes('{{java.'))?.url ||
+      '';
+    if (targetCatUrl) {
+      await selectCategory(targetCatUrl, {
+        pageNum: cachedSrc.lastPage || 1,
+        force: false,
+      });
+    } else {
+      selectedCatUrl.value = '';
+      books.value = [];
+    }
+    return;
+  }
+
+  const mySourceSeq = ++activeSourceFetchSeq;
   loadingCats.value = true;
   books.value = [];
-  catsExpanded.value = false;
+  selectedCatUrl.value = '';
+  page.value = 1;
   try {
-    categories.value = await window.legado.getExploreCategories(url);
-    for (const c of categories.value) {
+    const fetchedCats = await window.legado.getExploreCategories(url);
+    if (mySourceSeq !== activeSourceFetchSeq) return;
+    categories.value = fetchedCats;
+    const nextForm: Record<string, string> = {};
+    for (const c of fetchedCats) {
       if (c.type === 'select' || c.type === 'text') {
-        exploreForm[c.title] = c.default ?? c.chars?.[0] ?? '';
+        nextForm[c.title] = c.default ?? c.chars?.[0] ?? '';
       }
     }
-    const candidateLinks = categories.value.filter(
+    setExploreFormSnapshot(nextForm);
+    store.discoverSession.sourceCategoriesCache[url] = {
+      categories: fetchedCats,
+      exploreForm: { ...nextForm },
+      lastCatUrl: '',
+      lastPage: 1,
+      ts: Date.now(),
+    };
+
+    const candidateLinks = fetchedCats.filter(
       (c) => (!c.type || c.type === 'link') && c.url && !c.url.includes('{{java.'),
     );
     const firstLink = candidateLinks[0];
     if (firstLink) {
-      await selectCategory(firstLink.url);
+      await selectCategory(firstLink.url, { pageNum: 1, force });
       // 若首个默认分类为空（如未同步云端书架的「晴天书架」），自动回退到首个非书架推荐分类，避免切换漫画/听书后首屏空白
-      if (books.value.length === 0 && candidateLinks.length > 1) {
+      if (mySourceSeq === activeSourceFetchSeq && books.value.length === 0 && candidateLinks.length > 1) {
         const fallbackLink = candidateLinks.find(
           (c, idx) => idx > 0 && !/书架|历史|收藏|我的/.test(c.title),
         );
         if (fallbackLink) {
-          await selectCategory(fallbackLink.url);
+          await selectCategory(fallbackLink.url, { pageNum: 1, force });
         }
       }
     }
   } catch (e) {
+    if (mySourceSeq !== activeSourceFetchSeq) return;
     store.toast(`加载发现分类失败: ${(e as Error).message}`, 'error');
     categories.value = [];
   } finally {
-    loadingCats.value = false;
+    if (mySourceSeq === activeSourceFetchSeq) {
+      loadingCats.value = false;
+    }
   }
 }
 
@@ -386,20 +590,43 @@ async function toggleClassicSource(url: string) {
   }
   expandedClassicUrl.value = url;
   selectedSourceUrl.value = url;
+  const cachedSrc = store.discoverSession.sourceCategoriesCache[url];
+  if (cachedSrc && cachedSrc.categories.length > 0) {
+    categories.value = cachedSrc.categories;
+    setExploreFormSnapshot(cachedSrc.exploreForm);
+    return;
+  }
   loadingCats.value = true;
   try {
-    categories.value = await window.legado.getExploreCategories(url);
+    const fetchedCats = await window.legado.getExploreCategories(url);
+    categories.value = fetchedCats;
+    const nextForm: Record<string, string> = {};
+    for (const c of fetchedCats) {
+      if (c.type === 'select' || c.type === 'text') {
+        nextForm[c.title] = c.default ?? c.chars?.[0] ?? '';
+      }
+    }
+    setExploreFormSnapshot(nextForm);
+    store.discoverSession.sourceCategoriesCache[url] = {
+      categories: fetchedCats,
+      exploreForm: { ...nextForm },
+      lastCatUrl: '',
+      lastPage: 1,
+      ts: Date.now(),
+    };
   } finally {
     loadingCats.value = false;
   }
 }
 
 async function openClassicInModern(url: string) {
+  saveCurrentScrollPosition();
   await store.saveSettings({ discoverMode: 'modern' });
-  await selectSource(url);
+  await selectSource(url, false);
 }
 
 async function openClassicCategory(url: string, cat: ExploreCategoryDto) {
+  saveCurrentScrollPosition();
   await store.saveSettings({ discoverMode: 'modern' });
   selectedSourceUrl.value = url;
   await onCategoryClick(cat);
@@ -407,14 +634,16 @@ async function openClassicCategory(url: string, cat: ExploreCategoryDto) {
 
 async function onExploreSelectChange(cat: ExploreCategoryDto, val: string) {
   exploreForm[cat.title] = val;
+  syncSourceCacheMeta();
   if (cat.action) await runExploreAction(cat.action);
 }
 
 async function runExploreAction(actionJs: string) {
   if (!selectedSourceUrl.value || !actionJs) return;
+  const srcUrl = selectedSourceUrl.value;
   try {
     const res = await window.legado.runSourceLoginAction(
-      selectedSourceUrl.value,
+      srcUrl,
       actionJs,
       { ...exploreForm },
       false,
@@ -424,11 +653,18 @@ async function runExploreAction(actionJs: string) {
       return;
     }
     if (res.openSearchKey) {
+      saveCurrentScrollPosition();
       store.openSearch(res.openSearchKey);
       return;
     }
     if (res.refreshExplore) {
-      await selectSource(selectedSourceUrl.value);
+      await selectSource(srcUrl, true);
+      return;
+    }
+    // 筛选下拉（字数/更新/排序等）或按钮动作可能改变源变量，清理当前书源分页缓存并刷新当前分类
+    store.invalidateDiscoverSourceCache(srcUrl, false);
+    if (selectedCatUrl.value) {
+      await fetchPage(true);
     }
   } catch (e) {
     store.toast((e as Error).message, 'error');
@@ -442,41 +678,149 @@ async function onCategoryClick(cat: ExploreCategoryDto) {
     await runExploreAction(jsLinkMatch[1]);
     return;
   }
-  await selectCategory(url);
+  // 重复点击当前已选中且有数据的分类时不重复请求，直接保持当前进度
+  if (url === selectedCatUrl.value && books.value.length > 0 && !loading.value) {
+    return;
+  }
+  await selectCategory(url, { force: false });
 }
 
-async function selectCategory(catUrl: string) {
+async function selectCategory(catUrl: string, opts?: { pageNum?: number; force?: boolean }) {
+  if (!selectedSourceUrl.value || !catUrl) return;
+  saveCurrentScrollPosition();
+
+  const srcUrl = selectedSourceUrl.value;
+  const catKey = makeCatKey(srcUrl, catUrl);
+  const targetPage = Math.max(1, opts?.pageNum ?? store.discoverSession.catLastPage[catKey] ?? 1);
+
   selectedCatUrl.value = catUrl;
-  page.value = 1;
-  await fetchPage();
+  page.value = targetPage;
+  store.discoverSession.catLastPage[catKey] = targetPage;
+  syncSourceCacheMeta();
+
+  const pageKey = makePageKey(srcUrl, catUrl, targetPage);
+  const cached = !opts?.force ? store.discoverSession.pageCache[pageKey] : undefined;
+  if (cached) {
+    activeCatFetchSeq++;
+    loading.value = false;
+    books.value = cached.books;
+    store.discoverSession.scrollTop = cached.scrollTop;
+    cached.ts = Date.now();
+    restoreScrollPosition(cached.scrollTop);
+    return;
+  }
+
+  await fetchPage(Boolean(opts?.force));
 }
 
 async function changePage(nextPage: number) {
-  page.value = Math.max(1, nextPage);
-  await fetchPage();
+  if (!selectedSourceUrl.value || !selectedCatUrl.value) return;
+  saveCurrentScrollPosition();
+  const safePage = Math.max(1, nextPage);
+  const srcUrl = selectedSourceUrl.value;
+  const catUrl = selectedCatUrl.value;
+
+  page.value = safePage;
+  store.discoverSession.catLastPage[makeCatKey(srcUrl, catUrl)] = safePage;
+  syncSourceCacheMeta();
+
+  const pageKey = makePageKey(srcUrl, catUrl, safePage);
+  const cached = store.discoverSession.pageCache[pageKey];
+  if (cached) {
+    activeCatFetchSeq++;
+    loading.value = false;
+    books.value = cached.books;
+    store.discoverSession.scrollTop = cached.scrollTop;
+    cached.ts = Date.now();
+    restoreScrollPosition(cached.scrollTop);
+    return;
+  }
+
+  await fetchPage(false);
 }
 
-async function fetchPage() {
+async function refreshCurrentCategory() {
   if (!selectedSourceUrl.value || !selectedCatUrl.value) return;
+  await fetchPage(true);
+}
+
+async function fetchPage(force = false) {
+  const reqSourceUrl = selectedSourceUrl.value;
+  const reqCatUrl = selectedCatUrl.value;
+  const reqPage = page.value;
+  if (!reqSourceUrl || !reqCatUrl) return;
+
+  const pageKey = makePageKey(reqSourceUrl, reqCatUrl, reqPage);
+  if (!force) {
+    const cached = store.discoverSession.pageCache[pageKey];
+    if (cached) {
+      books.value = cached.books;
+      loading.value = false;
+      cached.ts = Date.now();
+      restoreScrollPosition(cached.scrollTop);
+      return;
+    }
+  }
+
+  const mySeq = ++activeCatFetchSeq;
   loading.value = true;
   try {
-    books.value = await window.legado.fetchExploreBooks(
-      selectedSourceUrl.value,
-      selectedCatUrl.value,
-      page.value,
-    );
+    const fetched = await window.legado.fetchExploreBooks(reqSourceUrl, reqCatUrl, reqPage);
+    if (fetched.length > 0) {
+      store.discoverSession.pageCache[pageKey] = {
+        books: fetched,
+        scrollTop: 0,
+        ts: Date.now(),
+      };
+      prunePageCache();
+    }
+    if (mySeq !== activeCatFetchSeq) return;
+    books.value = fetched;
+    store.discoverSession.scrollTop = 0;
+    restoreScrollPosition(0);
   } catch (e) {
+    if (mySeq !== activeCatFetchSeq) return;
     store.toast(`加载发现页失败: ${(e as Error).message}`, 'error');
     books.value = [];
   } finally {
-    loading.value = false;
+    if (mySeq === activeCatFetchSeq) {
+      loading.value = false;
+    }
   }
 }
 
 onMounted(() => {
-  if (filteredSources.value.length > 0 && !selectedSourceUrl.value) {
-    void selectSource(filteredSources.value[0].bookSourceUrl);
+  const hasValidCurrentSource =
+    Boolean(selectedSourceUrl.value) &&
+    store.bookSources.some(
+      (s) =>
+        s.bookSourceUrl === selectedSourceUrl.value &&
+        s.enabled &&
+        s.enabledExplore &&
+        Boolean(s.exploreUrl),
+    );
+
+  if (hasValidCurrentSource && categories.value.length > 0) {
+    // 已有缓存进度（切标签或从书籍详情/阅读页返回）：0ms 原样恢复，不重新请求
+    restoreScrollPosition();
+    return;
   }
+
+  if (hasValidCurrentSource) {
+    void selectSource(selectedSourceUrl.value, false);
+    return;
+  }
+
+  if (filteredSources.value.length > 0) {
+    void selectSource(filteredSources.value[0].bookSourceUrl, false);
+  }
+});
+
+onBeforeUnmount(() => {
+  saveCurrentScrollPosition();
+  syncSourceCacheMeta();
+  activeCatFetchSeq++;
+  activeSourceFetchSeq++;
 });
 </script>
 
@@ -804,5 +1148,15 @@ onMounted(() => {
   font-size: 11.5px;
   color: var(--lc-text-muted);
   margin-top: 2px;
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 </style>

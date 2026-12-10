@@ -28,9 +28,8 @@
         <AiCenterView v-else-if="store.subPage === 'ai_center'" />
         <SettingsHubView v-else-if="store.subPage" />
 
-        <!-- 6 大主标签页 -->
+        <!-- 5 大主标签页 -->
         <ShelfView v-else-if="store.activeTab === 'bookshelf'" />
-        <HomepageView v-else-if="store.activeTab === 'homepage'" />
         <DiscoverView v-else-if="store.activeTab === 'discovery'" />
         <RssView v-else-if="store.activeTab === 'rss'" />
         <ReadRecordView v-else-if="store.activeTab === 'read_record'" />
@@ -78,7 +77,6 @@ import UpdateBanner from '@/components/UpdateBanner.vue';
 import CommandPalette from '@/components/CommandPalette.vue';
 import SourceWebViewSheet from '@/components/SourceWebViewSheet.vue';
 import ShelfView from '@/views/ShelfView.vue';
-import HomepageView from '@/views/HomepageView.vue';
 import DiscoverView from '@/views/DiscoverView.vue';
 import RssView from '@/views/RssView.vue';
 import ReadRecordView from '@/views/ReadRecordView.vue';

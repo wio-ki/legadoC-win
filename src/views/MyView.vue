@@ -1,5 +1,5 @@
 <template>
-  <div class="my-page lc-scroll">
+  <div ref="myPageRef" class="my-page lc-scroll" @scroll.passive="onMyScroll">
     <div class="my-container">
       <!-- 1:1 复刻原版阅读C MyFragment 顶部搜索栏 -->
       <div class="my-search-bar lc-surface">
@@ -15,7 +15,7 @@
       <!-- 原版阅读C 5 大 PreferenceCategory 分组（严格对照 pref_main.xml） -->
       <section v-if="showGroup('content')" class="pref-cat lc-surface">
         <div class="cat-title">内容管理</div>
-        <button v-if="matchItem('书源管理 导入 编辑 登录 调试')" class="pref-item" @click="store.subPage = 'sources'">
+        <button v-if="matchItem('书源管理 导入 编辑 登录 调试')" class="pref-item" @click="openMySubPage('sources')">
           <div class="pi-left">
             <strong>书源管理</strong>
             <span>新建、导入、登录与调试阅读 3.0 / 阅读C 书源（当前 {{ store.bookSources.length }} 个）</span>
@@ -29,14 +29,14 @@
           </div>
           <ChevronRight :size="16" class="pi-arrow" />
         </button>
-        <button v-if="matchItem('替换净化 规则 去广告')" class="pref-item" @click="store.subPage = 'replace'">
+        <button v-if="matchItem('替换净化 规则 去广告')" class="pref-item" @click="openMySubPage('replace')">
           <div class="pi-left">
             <strong>替换净化</strong>
             <span>正文替换净化规则与 AI 净化规则（当前 {{ store.replaceRules.length }} 条）</span>
           </div>
           <ChevronRight :size="16" class="pi-arrow" />
         </button>
-        <button v-if="matchItem('高亮规则 对白 标注 预设')" class="pref-item" @click="store.subPage = 'highlights'">
+        <button v-if="matchItem('高亮规则 对白 标注 预设')" class="pref-item" @click="openMySubPage('highlights')">
           <div class="pi-left">
             <strong>高亮规则</strong>
             <span>正文关键词/正则高亮（支持一键导入 11 条阅读 NG/Max 预设）</span>
@@ -64,14 +64,14 @@
             <option value="eink">墨水屏</option>
           </select>
         </div>
-        <button v-if="matchItem('主题设置 壁纸 液态玻璃 透明度 圆角')" class="pref-item" @click="store.subPage = 'theme'">
+        <button v-if="matchItem('主题设置 壁纸 液态玻璃 透明度 圆角')" class="pref-item" @click="openMySubPage('theme')">
           <div class="pi-left">
             <strong>主题设置</strong>
             <span>官方日夜壁纸、液态玻璃/磨砂材质、透明度与圆角调校</span>
           </div>
           <ChevronRight :size="16" class="pi-arrow" />
         </button>
-        <button v-if="matchItem('AI 设置 伴读 创作 生图 视频 净化 供应商')" class="pref-item" @click="store.subPage = 'ai_center'">
+        <button v-if="matchItem('AI 设置 伴读 创作 生图 视频 净化 供应商')" class="pref-item" @click="openMySubPage('ai_center')">
           <div class="pi-left">
             <strong>AI 设置与工坊</strong>
             <span>AI 伴读对话、章节净化、AI 创作素材卡片、生图/视频与模型供应商</span>
@@ -93,7 +93,7 @@
             @change="store.saveSettings({ updateAutoCheck: ($event.target as HTMLInputElement).checked })"
           />
         </label>
-        <button v-if="matchItem('立即检查更新 自动更新 加速镜像 下载')" class="pref-item" @click="store.subPage = 'updater'">
+        <button v-if="matchItem('立即检查更新 自动更新 加速镜像 下载')" class="pref-item" @click="openMySubPage('updater')">
           <div class="pi-left">
             <strong>立即检查更新（当前 v{{ store.appInfo.version }}）</strong>
             <span>软件内直接下载并一键重启安装，支持配置 GitHub 下载加速镜像</span>
@@ -104,14 +104,14 @@
 
       <section v-if="showGroup('sync')" class="pref-cat lc-surface">
         <div class="cat-title">备份与同步</div>
-        <button v-if="matchItem('备份与恢复 WebDAV 备份 恢复 同步 进度 手机')" class="pref-item" @click="store.subPage = 'backup'">
+        <button v-if="matchItem('备份与恢复 WebDAV 备份 恢复 同步 进度 手机')" class="pref-item" @click="openMySubPage('backup')">
           <div class="pi-left">
             <strong>备份与恢复</strong>
             <span>WebDAV 云备份、WebDAV 恢复、阅读进度同步与本地备份导入/导出</span>
           </div>
           <ChevronRight :size="16" class="pi-arrow" />
         </button>
-        <button v-if="matchItem('缓存管理 正文 评论 快照 TTS 音频')" class="pref-item" @click="store.subPage = 'cache'">
+        <button v-if="matchItem('缓存管理 正文 评论 快照 TTS 音频')" class="pref-item" @click="openMySubPage('cache')">
           <div class="pi-left">
             <strong>缓存管理</strong>
             <span>正文批量缓存、段评快照缓存与 TTS 音频本地磁盘缓存</span>
@@ -135,7 +135,7 @@
 
       <section v-if="showGroup('tools')" class="pref-cat lc-surface">
         <div class="cat-title">其他与工具</div>
-        <button v-if="matchItem('朗读设置 听书 TTS 引擎 HTTP 多角色')" class="pref-item" @click="store.subPage = 'tts'">
+        <button v-if="matchItem('朗读设置 听书 TTS 引擎 HTTP 多角色')" class="pref-item" @click="openMySubPage('tts')">
           <div class="pi-left">
             <strong>朗读设置（听书 TTS）</strong>
             <span>微软 Edge 神经语音、自定义 HTTP TTS、OpenAI TTS 与 AI 多角色朗读</span>
@@ -149,7 +149,7 @@
           </div>
           <ChevronRight :size="16" class="pi-arrow" />
         </button>
-        <button v-if="matchItem('日志 诊断 报错')" class="pref-item" @click="store.subPage = 'logs'">
+        <button v-if="matchItem('日志 诊断 报错')" class="pref-item" @click="openMySubPage('logs')">
           <div class="pi-left">
             <strong>运行日志</strong>
             <span>查看书源登录/解析、WebDAV 与自动更新实时日志</span>
@@ -193,13 +193,6 @@
             <label class="mini-check">
               <input
                 type="checkbox"
-                :checked="store.settings.showHomepageTab"
-                @change="store.saveSettings({ showHomepageTab: ($event.target as HTMLInputElement).checked })"
-              />主页
-            </label>
-            <label class="mini-check">
-              <input
-                type="checkbox"
                 :checked="store.settings.showDiscoveryTab"
                 @change="store.saveSettings({ showDiscoveryTab: ($event.target as HTMLInputElement).checked })"
               />发现
@@ -226,18 +219,38 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ChevronRight, Search } from 'lucide-vue-next';
-import { useAppStore } from '@/stores/appStore';
+import { useAppStore, type SubPage } from '@/stores/appStore';
 import type { ThemeMode } from '../../shared/types';
 
 const store = useAppStore();
-const searchQuery = ref('');
+const myPageRef = ref<HTMLElement | null>(null);
+const searchQuery = computed({
+  get: () => store.mySession.searchQuery,
+  set: (v: string) => {
+    store.mySession.searchQuery = v;
+  },
+});
 const webStatus = ref<{ running: boolean; port: number; urls: string[] }>({
   running: false,
   port: 1122,
   urls: [],
 });
+
+function saveMyScroll() {
+  if (myPageRef.value) store.mySession.scrollTop = myPageRef.value.scrollTop;
+}
+
+function onMyScroll(ev: Event) {
+  const el = ev.target as HTMLElement | null;
+  if (el) store.mySession.scrollTop = el.scrollTop;
+}
+
+function openMySubPage(target: Exclude<SubPage, null>) {
+  saveMyScroll();
+  store.pushSubPage(target);
+}
 
 const GROUP_KEYWORDS: Record<string, string> = {
   content: '书源管理 订阅源管理 RSS 替换净化 高亮规则',
@@ -279,7 +292,20 @@ async function toggleWebService() {
 }
 
 onMounted(async () => {
+  const savedScroll = store.mySession.scrollTop;
+  if (savedScroll > 0) {
+    void nextTick(() => {
+      if (myPageRef.value) myPageRef.value.scrollTop = savedScroll;
+      requestAnimationFrame(() => {
+        if (myPageRef.value) myPageRef.value.scrollTop = savedScroll;
+      });
+    });
+  }
   webStatus.value = await window.legado.getWebServerStatus();
+});
+
+onBeforeUnmount(() => {
+  saveMyScroll();
 });
 </script>
 

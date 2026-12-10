@@ -12,7 +12,7 @@
       <button
         class="rss-item"
         :class="{ active: activeMode === 'stars' }"
-        @click="activeMode = 'stars'"
+        @click="selectStars"
       >
         <Star :size="15" />
         <span>收藏文章 ({{ store.rssStars.length }})</span>
@@ -33,7 +33,19 @@
       </div>
     </aside>
 
-    <section class="rss-main lc-surface lc-scroll">
+    <section ref="rssMainRef" class="rss-main lc-surface lc-scroll" @scroll.passive="onRssScroll">
+      <div v-if="activeRssSource" class="rss-main-bar">
+        <strong class="rss-main-title">{{ activeRssSource.sourceName }}</strong>
+        <button
+          class="lc-btn sm"
+          :disabled="loading"
+          title="强制重新抓取当前订阅源"
+          @click="selectSource(activeRssSource, true)"
+        >
+          <RefreshCw :size="13" :class="{ spin: loading }" />
+          <span>刷新</span>
+        </button>
+      </div>
       <div v-if="loading" class="lc-empty">正在抓取订阅内容...</div>
       <div v-else-if="displayArticles.length === 0" class="lc-empty">
         <Rss :size="42" stroke-width="1.4" />
@@ -104,39 +116,108 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { Plus, Rss, Star } from 'lucide-vue-next';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { Plus, RefreshCw, Rss, Star } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
 import type { RssArticle, RssSource } from '../../shared/types';
 import GlassDialog from '@/components/GlassDialog.vue';
 
 const store = useAppStore();
-const activeMode = ref<string>('stars');
-const articles = ref<RssArticle[]>([]);
+const rssMainRef = ref<HTMLElement | null>(null);
+const activeMode = computed({
+  get: () => store.rssSession.activeMode,
+  set: (v: string) => {
+    store.rssSession.activeMode = v;
+  },
+});
 const loading = ref(false);
 const addOpen = ref(false);
 const newName = ref('');
 const newUrl = ref('');
 const readingArticle = ref<RssArticle | null>(null);
+let rssFetchSeq = 0;
 
-const displayArticles = computed(() =>
-  activeMode.value === 'stars' ? store.rssStars : articles.value,
+const activeRssSource = computed(
+  () => store.rssSources.find((s) => s.sourceUrl === activeMode.value) || null,
 );
+
+const displayArticles = computed(() => {
+  if (activeMode.value === 'stars') return store.rssStars;
+  return store.rssSession.articlesCache[activeMode.value]?.articles || [];
+});
+
+function saveRssScroll() {
+  if (!rssMainRef.value) return;
+  const top = rssMainRef.value.scrollTop;
+  store.rssSession.scrollTop = top;
+  if (activeMode.value !== 'stars') {
+    const cached = store.rssSession.articlesCache[activeMode.value];
+    if (cached) cached.scrollTop = top;
+  }
+}
+
+function restoreRssScroll(targetTop?: number) {
+  const top = targetTop ?? store.rssSession.scrollTop;
+  void nextTick(() => {
+    if (rssMainRef.value) rssMainRef.value.scrollTop = top;
+    requestAnimationFrame(() => {
+      if (rssMainRef.value) rssMainRef.value.scrollTop = top;
+    });
+  });
+}
+
+function onRssScroll(ev: Event) {
+  const el = ev.target as HTMLElement | null;
+  if (!el) return;
+  store.rssSession.scrollTop = el.scrollTop;
+  if (activeMode.value !== 'stars') {
+    const cached = store.rssSession.articlesCache[activeMode.value];
+    if (cached) cached.scrollTop = el.scrollTop;
+  }
+}
+
+function selectStars() {
+  saveRssScroll();
+  activeMode.value = 'stars';
+  loading.value = false;
+  restoreRssScroll(0);
+}
 
 function isStarred(link: string) {
   return store.rssStars.some((a) => a.link === link);
 }
 
-async function selectSource(src: RssSource) {
+async function selectSource(src: RssSource, force = false) {
+  saveRssScroll();
   activeMode.value = src.sourceUrl;
+
+  const cached = !force ? store.rssSession.articlesCache[src.sourceUrl] : undefined;
+  if (cached) {
+    rssFetchSeq++;
+    loading.value = false;
+    cached.ts = Date.now();
+    restoreRssScroll(cached.scrollTop);
+    return;
+  }
+
+  const mySeq = ++rssFetchSeq;
   loading.value = true;
   try {
-    articles.value = await window.legado.fetchRssArticles(src.sourceUrl);
+    const fetched = await window.legado.fetchRssArticles(src.sourceUrl);
+    store.rssSession.articlesCache[src.sourceUrl] = {
+      articles: fetched,
+      scrollTop: 0,
+      ts: Date.now(),
+    };
+    if (mySeq !== rssFetchSeq) return;
+    restoreRssScroll(0);
   } catch (e) {
+    if (mySeq !== rssFetchSeq) return;
     store.toast(`抓取失败: ${(e as Error).message}`, 'error');
-    articles.value = [];
   } finally {
-    loading.value = false;
+    if (mySeq === rssFetchSeq) {
+      loading.value = false;
+    }
   }
 }
 
@@ -154,13 +235,30 @@ async function saveNewSource() {
   addOpen.value = false;
   newName.value = '';
   newUrl.value = '';
-  selectSource(src);
+  void selectSource(src, true);
 }
 
 async function removeSource(url: string) {
   store.rssSources = await window.legado.deleteRssSource(url);
+  delete store.rssSession.articlesCache[url];
   if (activeMode.value === url) activeMode.value = 'stars';
 }
+
+onMounted(() => {
+  if (activeMode.value !== 'stars' && !activeRssSource.value) {
+    activeMode.value = 'stars';
+  }
+  const targetScroll =
+    activeMode.value !== 'stars'
+      ? store.rssSession.articlesCache[activeMode.value]?.scrollTop ?? store.rssSession.scrollTop
+      : store.rssSession.scrollTop;
+  if (targetScroll > 0) restoreRssScroll(targetScroll);
+});
+
+onBeforeUnmount(() => {
+  saveRssScroll();
+  rssFetchSeq++;
+});
 
 async function toggleStar(art: RssArticle) {
   store.rssStars = await window.legado.toggleRssStar(art);
@@ -270,6 +368,33 @@ function openLink(url: string) {
 .rss-main {
   flex: 1;
   padding: 14px;
+}
+
+.rss-main-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--lc-border);
+}
+
+.rss-main-title {
+  font-size: 14.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .article-list {

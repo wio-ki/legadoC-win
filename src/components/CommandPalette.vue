@@ -96,7 +96,7 @@ const allItems = computed<PaletteItem[]>(() => {
       subtitle: `当前共 ${store.bookSources.length} 个书源`,
       tag: '管理',
       action: () => {
-        store.subPage = 'sources';
+        store.pushSubPage('sources');
       },
     },
     {
@@ -105,7 +105,7 @@ const allItems = computed<PaletteItem[]>(() => {
       subtitle: '批量缓存正文、段评快照与 TTS 音频',
       tag: '管理',
       action: () => {
-        store.subPage = 'cache';
+        store.pushSubPage('cache');
       },
     },
     {
@@ -114,7 +114,7 @@ const allItems = computed<PaletteItem[]>(() => {
       subtitle: '与手机端阅读C 双向同步书架、书源与进度',
       tag: '同步',
       action: () => {
-        store.subPage = 'backup';
+        store.pushSubPage('backup');
       },
     },
     {
@@ -123,7 +123,7 @@ const allItems = computed<PaletteItem[]>(() => {
       subtitle: `当前版本 v${store.appInfo.version}`,
       tag: '更新',
       action: () => {
-        store.subPage = 'updater';
+        store.pushSubPage('updater');
         window.legado.checkForUpdates(true);
       },
     },

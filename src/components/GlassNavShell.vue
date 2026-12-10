@@ -60,7 +60,6 @@ import {
   BookOpen,
   Bot,
   Compass,
-  Home,
   Rss,
   Search,
   User,
@@ -71,7 +70,6 @@ const store = useAppStore();
 
 const allTabs: Array<{ id: MainTab; label: string; icon: unknown }> = [
   { id: 'bookshelf', label: '书架', icon: BookOpen },
-  { id: 'homepage', label: '主页', icon: Home },
   { id: 'discovery', label: '发现', icon: Compass },
   { id: 'rss', label: '订阅', icon: Rss },
   { id: 'read_record', label: '阅读记录', icon: BarChart3 },
@@ -80,7 +78,6 @@ const allTabs: Array<{ id: MainTab; label: string; icon: unknown }> = [
 
 const visibleTabs = computed(() =>
   allTabs.filter((t) => {
-    if (t.id === 'homepage' && !store.settings.showHomepageTab) return false;
     if (t.id === 'discovery' && !store.settings.showDiscoveryTab) return false;
     if (t.id === 'rss' && !store.settings.showRssTab) return false;
     if (t.id === 'read_record' && !store.settings.showReadRecordTab) return false;

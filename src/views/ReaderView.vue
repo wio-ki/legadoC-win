@@ -2043,12 +2043,12 @@ function toggleNightReader() {
 
 function openReplaceRules() {
   activeSheet.value = null;
-  store.subPage = 'replace';
+  store.pushSubPage('replace');
 }
 
 function openTtsSettings() {
   activeSheet.value = null;
-  store.subPage = 'tts';
+  store.pushSubPage('tts');
 }
 
 async function cacheNextChapters() {
@@ -2080,7 +2080,7 @@ async function handleSourceAction(action: 'login' | 'edit' | 'disable') {
   if (action === 'login') {
     sourceLoginOpen.value = true;
   } else if (action === 'edit') {
-    store.subPage = 'sources';
+    store.pushSubPage('sources');
   } else if (action === 'disable') {
     await window.legado.saveBookSources([{ ...currentBookSource.value, enabled: false }]);
     await store.reloadSources();
@@ -2113,7 +2113,7 @@ async function handleMoreAction(action: string) {
     store.toast(next ? '已开启替换净化' : '已关闭替换净化');
   } else if (action === 'highlights') {
     activeSheet.value = null;
-    store.subPage = 'highlights';
+    store.pushSubPage('highlights');
   } else if (action === 'ai_purify') {
     activeSheet.value = null;
     await runAiPurify();
@@ -2146,7 +2146,7 @@ async function handleMoreAction(action: string) {
     }
   } else if (action === 'logs') {
     activeSheet.value = null;
-    store.subPage = 'logs';
+    store.pushSubPage('logs');
   }
 }
 

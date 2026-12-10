@@ -48,7 +48,7 @@
     </header>
 
     <!-- 3 张堆叠 10dp 玻璃卡片（1:1 复刻 activity_book_info.xml） -->
-    <div class="bi-scroll lc-scroll" @click="moreOpen = false">
+    <div ref="biScrollRef" class="bi-scroll lc-scroll" @click="moreOpen = false" @scroll.passive="onBiScroll">
       <div class="bi-container">
         <!-- 卡片 1：封面 + 书名 / 作者 / 最新 / 阅读时长 / LabelsBar -->
         <section class="bi-card lc-surface">
@@ -144,7 +144,7 @@
             <div v-else-if="!chapters.length" class="lc-empty" style="padding: 28px">
               暂无目录，点击「刷新目录」或直接点击底部「阅读」加载
             </div>
-            <div v-else class="bi-toc-list lc-scroll">
+            <div v-else ref="tocListRef" class="bi-toc-list lc-scroll" @scroll.passive="onTocScroll">
               <button
                 v-for="ch in displayedChapters"
                 :key="ch.index"
@@ -289,7 +289,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import {
   ArrowLeft,
   BookmarkPlus,
@@ -366,9 +366,13 @@ function normalizeToBook(raw: Book | SearchResultBook | null): Book {
 }
 
 const book = ref<Book>(normalizeToBook(store.activeBookInfo));
-const chapters = ref<BookChapter[]>([]);
-const detailTab = ref<'intro' | 'toc'>('intro');
-const tocReversed = ref(false);
+const isSameBookSession =
+  Boolean(book.value.bookUrl) && store.bookInfoSession.bookUrl === book.value.bookUrl;
+const biScrollRef = ref<HTMLElement | null>(null);
+const tocListRef = ref<HTMLElement | null>(null);
+const chapters = ref<BookChapter[]>(isSameBookSession ? store.bookInfoSession.chapters : []);
+const detailTab = ref<'intro' | 'toc'>(isSameBookSession ? store.bookInfoSession.detailTab : 'intro');
+const tocReversed = ref(isSameBookSession ? store.bookInfoSession.tocReversed : false);
 const loadingInfo = ref(false);
 const loadingToc = ref(false);
 const moreOpen = ref(false);
@@ -745,12 +749,66 @@ async function clearCache() {
   store.toast('已清理本书缓存', 'success');
 }
 
+function saveBookInfoSession() {
+  if (!book.value.bookUrl) return;
+  store.bookInfoSession = {
+    bookUrl: book.value.bookUrl,
+    detailTab: detailTab.value,
+    tocReversed: tocReversed.value,
+    scrollTop: biScrollRef.value?.scrollTop ?? store.bookInfoSession.scrollTop,
+    tocScrollTop: tocListRef.value?.scrollTop ?? store.bookInfoSession.tocScrollTop,
+    chapters: chapters.value,
+  };
+}
+
+function onBiScroll(ev: Event) {
+  const el = ev.target as HTMLElement | null;
+  if (el && store.bookInfoSession.bookUrl === book.value.bookUrl) {
+    store.bookInfoSession.scrollTop = el.scrollTop;
+  }
+}
+
+function onTocScroll(ev: Event) {
+  const el = ev.target as HTMLElement | null;
+  if (el && store.bookInfoSession.bookUrl === book.value.bookUrl) {
+    store.bookInfoSession.tocScrollTop = el.scrollTop;
+  }
+}
+
 onMounted(async () => {
   if (!book.value.bookUrl) return;
-  chapters.value = await window.legado.getChapters(book.value.bookUrl);
-  if (!isLocal.value && (!chapters.value.length || !book.value.intro)) {
-    void doRefreshInfo();
+  const restoringSameBook = store.bookInfoSession.bookUrl === book.value.bookUrl;
+  const savedScroll = restoringSameBook ? store.bookInfoSession.scrollTop : 0;
+  const savedTocScroll = restoringSameBook ? store.bookInfoSession.tocScrollTop : 0;
+
+  const dbChapters = await window.legado.getChapters(book.value.bookUrl);
+  if (dbChapters.length > 0) {
+    chapters.value = dbChapters;
+  } else if (!restoringSameBook) {
+    chapters.value = [];
   }
+
+  saveBookInfoSession();
+  if (restoringSameBook && (savedScroll > 0 || savedTocScroll > 0)) {
+    void nextTick(() => {
+      if (biScrollRef.value && savedScroll > 0) biScrollRef.value.scrollTop = savedScroll;
+      if (tocListRef.value && savedTocScroll > 0) tocListRef.value.scrollTop = savedTocScroll;
+      requestAnimationFrame(() => {
+        if (biScrollRef.value && savedScroll > 0) biScrollRef.value.scrollTop = savedScroll;
+        if (tocListRef.value && savedTocScroll > 0) tocListRef.value.scrollTop = savedTocScroll;
+      });
+    });
+  }
+
+  if (!isLocal.value && (!chapters.value.length || !book.value.intro)) {
+    void doRefreshInfo().then(() => {
+      saveBookInfoSession();
+    });
+  }
+});
+
+onBeforeUnmount(() => {
+  saveBookInfoSession();
 });
 </script>
 

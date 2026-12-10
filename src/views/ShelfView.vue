@@ -76,8 +76,8 @@
           <button class="so-item" @click="shelfMenuOpen = false; toggleLayout()">
             书架布局（当前：{{ store.settings.bookshelfLayout === 'grid' ? '网格' : '列表' }}）
           </button>
-          <button class="so-item" @click="shelfMenuOpen = false; store.subPage = 'cache'">缓存 / 导出</button>
-          <button class="so-item" @click="shelfMenuOpen = false; store.subPage = 'logs'">日志</button>
+          <button class="so-item" @click="shelfMenuOpen = false; openSubPage('cache')">缓存 / 导出</button>
+          <button class="so-item" @click="shelfMenuOpen = false; openSubPage('logs')">日志</button>
         </div>
       </div>
     </div>
@@ -100,7 +100,7 @@
     </div>
 
     <!-- 主内容区域：合集 + 书籍 -->
-    <div class="shelf-content lc-scroll">
+    <div ref="shelfScrollRef" class="shelf-content lc-scroll" @scroll.passive="onShelfScroll">
       <div
         v-if="childCollections.length === 0 && visibleBooks.length === 0"
         class="lc-empty shelf-empty"
@@ -113,7 +113,7 @@
         <div class="empty-actions">
           <button class="lc-btn primary" @click="pickLocalBooks">导入本地书籍</button>
           <button class="lc-btn" @click="store.openSearch()">在线搜书</button>
-          <button class="lc-btn" @click="store.subPage = 'sources'">导入书源</button>
+          <button class="lc-btn" @click="openSubPage('sources')">导入书源</button>
         </div>
       </div>
 
@@ -436,7 +436,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import {
   ArrowLeft,
   BookOpen,
@@ -459,11 +459,32 @@ import BookCover from '@/components/BookCover.vue';
 import GlassDialog from '@/components/GlassDialog.vue';
 
 const store = useAppStore();
+const shelfScrollRef = ref<HTMLElement | null>(null);
 
-const primaryMediaFilter = ref(-1);
-const activeGroupId = ref<number>(BuiltinGroupIds.IdAll);
-const currentCollectionId = ref<string | null>(null);
-const filterText = ref('');
+const primaryMediaFilter = computed({
+  get: () => store.shelfSession.primaryMediaFilter,
+  set: (v: number) => {
+    store.shelfSession.primaryMediaFilter = v;
+  },
+});
+const activeGroupId = computed({
+  get: () => store.shelfSession.activeGroupId,
+  set: (v: number) => {
+    store.shelfSession.activeGroupId = v;
+  },
+});
+const currentCollectionId = computed({
+  get: () => store.shelfSession.currentCollectionId,
+  set: (v: string | null) => {
+    store.shelfSession.currentCollectionId = v;
+  },
+});
+const filterText = computed({
+  get: () => store.shelfSession.filterText,
+  set: (v: string) => {
+    store.shelfSession.filterText = v;
+  },
+});
 const selectMode = ref(false);
 const shelfMenuOpen = ref(false);
 const batchGroupDialogOpen = ref(false);
@@ -641,7 +662,43 @@ async function applyBatchGroup(groupId: number) {
   exitSelectMode();
 }
 
+function saveShelfScroll() {
+  if (shelfScrollRef.value) {
+    store.shelfSession.scrollTop = shelfScrollRef.value.scrollTop;
+  }
+}
+
+function onShelfScroll(ev: Event) {
+  const el = ev.target as HTMLElement | null;
+  if (el) store.shelfSession.scrollTop = el.scrollTop;
+}
+
+function openSubPage(target: 'cache' | 'logs' | 'sources') {
+  saveShelfScroll();
+  store.pushSubPage(target);
+}
+
+onMounted(() => {
+  // 若记住的合集已被删除，自动回退到根目录
+  if (
+    currentCollectionId.value &&
+    !store.collections.some((c) => c.id === currentCollectionId.value)
+  ) {
+    currentCollectionId.value = null;
+  }
+  const savedScroll = store.shelfSession.scrollTop;
+  if (savedScroll > 0) {
+    void nextTick(() => {
+      if (shelfScrollRef.value) shelfScrollRef.value.scrollTop = savedScroll;
+      requestAnimationFrame(() => {
+        if (shelfScrollRef.value) shelfScrollRef.value.scrollTop = savedScroll;
+      });
+    });
+  }
+});
+
 onBeforeUnmount(() => {
+  saveShelfScroll();
   store.shelfMultiSelect = false;
 });
 

@@ -6,6 +6,7 @@ import type {
   AiProviderConfig,
   AppSettings,
   Book,
+  BookChapter,
   BookCollection,
   BookGroup,
   BookShortcut,
@@ -24,10 +25,11 @@ import type {
   TtsScriptEngine,
   TtsVoiceInfo,
 } from '../../shared/types';
-import type { UpdateStateDto } from '../../shared/ipcApi';
+import { BuiltinGroupIds } from '../../shared/types';
+import type { ExploreCategoryDto, UpdateStateDto } from '../../shared/ipcApi';
 import { DEFAULT_SETTINGS, READER_THEMES } from '../../shared/defaults';
 
-export type MainTab = 'bookshelf' | 'homepage' | 'discovery' | 'rss' | 'read_record' | 'my';
+export type MainTab = 'bookshelf' | 'discovery' | 'rss' | 'read_record' | 'my';
 export type SubPage =
   | null
   | 'search'
@@ -64,6 +66,65 @@ export interface SearchSessionState {
   scrollTop: number;
 }
 
+export interface DiscoverCategoryPageCache {
+  books: SearchResultBook[];
+  scrollTop: number;
+  ts: number;
+}
+
+export interface DiscoverSourceCategoriesCache {
+  categories: ExploreCategoryDto[];
+  exploreForm: Record<string, string>;
+  lastCatUrl: string;
+  lastPage: number;
+  ts: number;
+}
+
+export interface DiscoverSessionState {
+  selectedSourceUrl: string;
+  expandedClassicUrl: string;
+  sourceFilter: string;
+  categories: ExploreCategoryDto[];
+  exploreForm: Record<string, string>;
+  selectedCatUrl: string;
+  page: number;
+  books: SearchResultBook[];
+  catsExpanded: boolean;
+  scrollTop: number;
+  classicScrollTop: number;
+  sourceCategoriesCache: Record<string, DiscoverSourceCategoriesCache>;
+  pageCache: Record<string, DiscoverCategoryPageCache>;
+  catLastPage: Record<string, number>;
+}
+
+export interface ShelfSessionState {
+  primaryMediaFilter: number;
+  activeGroupId: number;
+  currentCollectionId: string | null;
+  filterText: string;
+  scrollTop: number;
+}
+
+export interface RssSessionState {
+  activeMode: string;
+  scrollTop: number;
+  articlesCache: Record<string, { articles: RssArticle[]; scrollTop: number; ts: number }>;
+}
+
+export interface BookInfoSessionState {
+  bookUrl: string;
+  detailTab: 'intro' | 'toc';
+  tocReversed: boolean;
+  scrollTop: number;
+  tocScrollTop: number;
+  chapters: BookChapter[];
+}
+
+export interface MySessionState {
+  searchQuery: string;
+  scrollTop: number;
+}
+
 function createEmptySearchSession(initialQuery = ''): SearchSessionState {
   return {
     keyword: initialQuery,
@@ -75,6 +136,61 @@ function createEmptySearchSession(initialQuery = ''): SearchSessionState {
     precisionSearch: false,
     selectedGroup: '',
     results: [],
+    scrollTop: 0,
+  };
+}
+
+function createEmptyDiscoverSession(): DiscoverSessionState {
+  return {
+    selectedSourceUrl: '',
+    expandedClassicUrl: '',
+    sourceFilter: '',
+    categories: [],
+    exploreForm: {},
+    selectedCatUrl: '',
+    page: 1,
+    books: [],
+    catsExpanded: false,
+    scrollTop: 0,
+    classicScrollTop: 0,
+    sourceCategoriesCache: {},
+    pageCache: {},
+    catLastPage: {},
+  };
+}
+
+function createEmptyShelfSession(): ShelfSessionState {
+  return {
+    primaryMediaFilter: -1,
+    activeGroupId: BuiltinGroupIds.IdAll,
+    currentCollectionId: null,
+    filterText: '',
+    scrollTop: 0,
+  };
+}
+
+function createEmptyRssSession(): RssSessionState {
+  return {
+    activeMode: 'stars',
+    scrollTop: 0,
+    articlesCache: {},
+  };
+}
+
+function createEmptyBookInfoSession(): BookInfoSessionState {
+  return {
+    bookUrl: '',
+    detailTab: 'intro',
+    tocReversed: false,
+    scrollTop: 0,
+    tocScrollTop: 0,
+    chapters: [],
+  };
+}
+
+function createEmptyMySession(): MySessionState {
+  return {
+    searchQuery: '',
     scrollTop: 0,
   };
 }
@@ -94,6 +210,12 @@ export const useAppStore = defineStore('app', () => {
   const searchInitialQuery = ref('');
   const searchTriggerSeq = ref(0);
   const searchSession = ref<SearchSessionState>(createEmptySearchSession());
+  const discoverSession = ref<DiscoverSessionState>(createEmptyDiscoverSession());
+  const shelfSession = ref<ShelfSessionState>(createEmptyShelfSession());
+  const rssSession = ref<RssSessionState>(createEmptyRssSession());
+  const bookInfoSession = ref<BookInfoSessionState>(createEmptyBookInfoSession());
+  const mySession = ref<MySessionState>(createEmptyMySession());
+  const readRecordScrollTop = ref(0);
   const aiInitialPrefill = ref('');
   const aiInitialContext = ref<{ bookUrl?: string; bookName?: string; chapterTitle?: string } | null>(null);
 
@@ -459,6 +581,22 @@ export const useAppStore = defineStore('app', () => {
     searchSession.value = createEmptySearchSession(initialQuery);
   }
 
+  function invalidateDiscoverSourceCache(sourceUrl: string, includeCategories = true) {
+    const ds = discoverSession.value;
+    if (includeCategories) {
+      delete ds.sourceCategoriesCache[sourceUrl];
+    }
+    const prefix = `${sourceUrl}::`;
+    for (const k of Object.keys(ds.pageCache)) {
+      if (k.startsWith(prefix)) delete ds.pageCache[k];
+    }
+    if (includeCategories) {
+      for (const k of Object.keys(ds.catLastPage)) {
+        if (k.startsWith(prefix)) delete ds.catLastPage[k];
+      }
+    }
+  }
+
   function pushSubPage(target: Exclude<SubPage, null>) {
     if (subPage.value === target) return;
     if (subPageStack.value[subPageStack.value.length - 1] === target) {
@@ -532,6 +670,13 @@ export const useAppStore = defineStore('app', () => {
     searchTriggerSeq,
     searchSession,
     resetSearchSession,
+    discoverSession,
+    invalidateDiscoverSourceCache,
+    shelfSession,
+    rssSession,
+    bookInfoSession,
+    mySession,
+    readRecordScrollTop,
     pushSubPage,
     aiInitialPrefill,
     aiInitialContext,

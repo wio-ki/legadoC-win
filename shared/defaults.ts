@@ -325,7 +325,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   dialogBlur: 85,
   uiCornerScale: 1,
   navLayoutMode: 'floating',
-  showHomepageTab: true,
+  showHomepageTab: false,
   showDiscoveryTab: true,
   showRssTab: true,
   showReadRecordTab: true,
