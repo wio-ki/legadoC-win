@@ -439,7 +439,7 @@
       <button
         class="sbb-btn"
         :disabled="!selectedUrls.size"
-        @click="batchGroupDialogOpen = true"
+        @click="openBatchGroupDialog"
       >
         <Folder :size="20" />
         <span>加入分组</span>
@@ -454,25 +454,52 @@
       </button>
     </footer>
 
-    <!-- 批量加入分组弹窗（支持多级目录路径 + 快捷新建） -->
-    <GlassDialog v-model:open="batchGroupDialogOpen" title="加入分组目录" width="420px">
-      <div class="col-picker-list">
-        <button class="col-pick-row lc-surface" @click="applyBatchGroup(0)">未分组</button>
+    <!-- 批量加入分组弹窗（支持多选加入多个分组目录 + 新增根目录/子目录） -->
+    <GlassDialog v-model:open="batchGroupDialogOpen" title="加入分组目录（支持多选）" width="460px">
+      <div class="batch-grp-hint">勾选目标目录后可「追加加入」（保留原有分组）或「覆盖为所选」</div>
+      <div class="col-picker-list lc-scroll">
         <button
           v-for="item in flatGroupOptions"
           :key="item.groupId"
           class="col-pick-row lc-surface"
-          @click="applyBatchGroup(item.groupId)"
+          :class="{ active: batchSelectedGroupIds.has(item.groupId) }"
+          @click="toggleBatchTargetGroup(item.groupId)"
         >
           <Folder :size="15" />
-          <span>{{ item.label }}</span>
+          <span class="batch-grp-name">{{ item.label }}</span>
+          <Check v-if="batchSelectedGroupIds.has(item.groupId)" :size="15" />
         </button>
+        <div v-if="flatGroupOptions.length === 0" class="lc-empty" style="padding: 20px">
+          暂无分组目录，点击下方「新增目录」创建
+        </div>
       </div>
       <template #footer>
-        <button class="lc-btn" @click="batchGroupDialogOpen = false; openCreateGroupDir(currentGroupDirId)">
-          新增目录
+        <button class="lc-btn" @click="openCreateGroupDirFromBatch">
+          <FolderPlus :size="14" />
+          <span>新增目录</span>
         </button>
-        <button class="lc-btn" @click="batchGroupDialogOpen = false">取消</button>
+        <button
+          v-if="activeSection === 'groups' && currentGroupDir"
+          class="lc-btn"
+          @click="removeSelectedFromCurrentGroupDir"
+        >
+          移出「{{ currentGroupDir.groupName }}」
+        </button>
+        <button class="lc-btn" @click="applyBatchGroups([], 'replace')">设为未分组</button>
+        <button
+          class="lc-btn"
+          :disabled="!batchSelectedGroupIds.size"
+          @click="applyBatchGroups(Array.from(batchSelectedGroupIds), 'replace')"
+        >
+          覆盖为所选
+        </button>
+        <button
+          class="lc-btn primary"
+          :disabled="!batchSelectedGroupIds.size"
+          @click="applyBatchGroups(Array.from(batchSelectedGroupIds), 'append')"
+        >
+          追加加入 ({{ batchSelectedGroupIds.size }})
+        </button>
       </template>
     </GlassDialog>
 
@@ -570,7 +597,7 @@
         >
           删除目录
         </button>
-        <button class="lc-btn" @click="groupDirDialogOpen = false">取消</button>
+        <button class="lc-btn" @click="reopenBatchAfterCreateDir = false; groupDirDialogOpen = false">取消</button>
         <button class="lc-btn primary" @click="confirmGroupDirDialog">
           {{ editingGroupDir ? '保存' : '创建' }}
         </button>
@@ -596,21 +623,18 @@
             <div><strong>最新：</strong>{{ detailBook.latestChapterTitle || '未知' }}</div>
             <div class="detail-group-row">
               <strong>分组：</strong>
-              <select
-                :value="detailBook.group"
-                class="lc-select"
-                style="width: auto; padding: 4px 8px"
-                @change="updateBookGroup(detailBook, Number(($event.target as HTMLSelectElement).value))"
-              >
-                <option :value="0">未分组</option>
-                <option
+              <div class="detail-group-chips">
+                <button
                   v-for="opt in flatGroupOptions"
                   :key="opt.groupId"
-                  :value="opt.groupId"
+                  class="mini-pill"
+                  :class="{ active: getBookGroupIds(detailBook, customGroupIdSet).includes(opt.groupId) }"
+                  @click="toggleDetailBookGroup(detailBook, opt.groupId)"
                 >
                   {{ opt.label }}
-                </option>
-              </select>
+                </button>
+                <button class="mini-pill" @click="openCreateGroupDir(null)">+ 新增目录</button>
+              </div>
             </div>
           </div>
         </div>
@@ -661,7 +685,14 @@ import {
   Upload,
 } from 'lucide-vue-next';
 import { useAppStore, type ShelfSection } from '@/stores/appStore';
-import { BookType, type Book, type BookCollection, type BookGroup } from '../../shared/types';
+import {
+  BookType,
+  getBookGroupIds,
+  withBookGroupIds,
+  type Book,
+  type BookCollection,
+  type BookGroup,
+} from '../../shared/types';
 import BookCover from '@/components/BookCover.vue';
 import GlassDialog from '@/components/GlassDialog.vue';
 
@@ -714,6 +745,8 @@ const filterText = computed({
 const selectMode = ref(false);
 const shelfMenuOpen = ref(false);
 const batchGroupDialogOpen = ref(false);
+const batchSelectedGroupIds = ref<Set<number>>(new Set());
+const reopenBatchAfterCreateDir = ref(false);
 const selectedUrls = ref<Set<string>>(new Set());
 const refreshing = ref(false);
 const isDragOver = ref(false);
@@ -839,7 +872,7 @@ function collectSubtreeGroupIds(rootId: number): Set<number> {
 function getGroupDirPreviewBooks(groupId: number): Book[] {
   const ids = collectSubtreeGroupIds(groupId);
   return store.books
-    .filter((b) => ids.has(b.group))
+    .filter((b) => getBookGroupIds(b, customGroupIdSet.value).some((id) => ids.has(id)))
     .sort((a, b) => (b.durChapterTime || 0) - (a.durChapterTime || 0))
     .slice(0, 4);
 }
@@ -852,7 +885,7 @@ function countGroupDirBooks(groupId: number): number {
   const ids = collectSubtreeGroupIds(groupId);
   return store.books.filter(
     (b) =>
-      ids.has(b.group) &&
+      getBookGroupIds(b, customGroupIdSet.value).some((id) => ids.has(id)) &&
       (primaryMediaFilter.value === -1 || b.mediaType === primaryMediaFilter.value),
   ).length;
 }
@@ -869,7 +902,7 @@ function isBookUpdateError(b: Book): boolean {
 }
 
 function isBookUngrouped(b: Book): boolean {
-  const hasValidGroup = b.group > 0 && customGroupIdSet.value.has(b.group);
+  const hasValidGroup = getBookGroupIds(b, customGroupIdSet.value).length > 0;
   return !hasValidGroup && !allBooksInAnyCollection.value.has(b.bookUrl);
 }
 
@@ -979,8 +1012,7 @@ const visibleBooks = computed<ShelfBookItem[]>(() => {
       return store.books
         .filter(
           (b) =>
-            b.group > 0 &&
-            customGroupIdSet.value.has(b.group) &&
+            getBookGroupIds(b, customGroupIdSet.value).length > 0 &&
             (primaryMediaFilter.value === -1 || b.mediaType === primaryMediaFilter.value) &&
             (b.name.toLowerCase().includes(q) || (b.author || '').toLowerCase().includes(q)),
         )
@@ -989,7 +1021,7 @@ const visibleBooks = computed<ShelfBookItem[]>(() => {
     }
     return store.books
       .filter((b) => {
-        if (b.group !== currentGroupDirId.value) return false;
+        if (!getBookGroupIds(b, customGroupIdSet.value).includes(currentGroupDirId.value!)) return false;
         if (primaryMediaFilter.value !== -1 && b.mediaType !== primaryMediaFilter.value) return false;
         if (!q) return true;
         return (
@@ -1163,13 +1195,53 @@ function openSelectedBookInfo() {
   store.openBookInfo(target);
 }
 
-async function applyBatchGroup(groupId: number) {
+function openBatchGroupDialog() {
+  batchSelectedGroupIds.value = new Set();
+  batchGroupDialogOpen.value = true;
+}
+
+function toggleBatchTargetGroup(groupId: number) {
+  const next = new Set(batchSelectedGroupIds.value);
+  if (next.has(groupId)) next.delete(groupId);
+  else next.add(groupId);
+  batchSelectedGroupIds.value = next;
+}
+
+function openCreateGroupDirFromBatch() {
+  reopenBatchAfterCreateDir.value = true;
+  batchGroupDialogOpen.value = false;
+  openCreateGroupDir(currentGroupDirId.value);
+}
+
+async function applyBatchGroups(targetIds: number[], mode: 'append' | 'replace') {
   for (const b of selectedBooks.value) {
-    await window.legado.saveBook({ ...b, group: groupId });
+    const existing = getBookGroupIds(b, customGroupIdSet.value);
+    const nextIds = mode === 'append' ? [...existing, ...targetIds] : targetIds;
+    await window.legado.saveBook(withBookGroupIds(b, nextIds));
   }
   await store.reloadBooks();
   batchGroupDialogOpen.value = false;
-  store.toast(`已将 ${selectedBooks.value.length} 本书移入分组`, 'success');
+  if (targetIds.length === 0) {
+    store.toast(`已将 ${selectedBooks.value.length} 项设为未分组`, 'success');
+  } else if (mode === 'append') {
+    store.toast(`已将 ${selectedBooks.value.length} 项追加加入 ${targetIds.length} 个分组`, 'success');
+  } else {
+    store.toast(`已更新 ${selectedBooks.value.length} 项的分组`, 'success');
+  }
+  exitSelectMode();
+}
+
+async function removeSelectedFromCurrentGroupDir() {
+  if (!currentGroupDirId.value) return;
+  const dirId = currentGroupDirId.value;
+  const dirName = currentGroupDir.value?.groupName || '当前目录';
+  for (const b of selectedBooks.value) {
+    const nextIds = getBookGroupIds(b, customGroupIdSet.value).filter((id) => id !== dirId);
+    await window.legado.saveBook(withBookGroupIds(b, nextIds));
+  }
+  await store.reloadBooks();
+  batchGroupDialogOpen.value = false;
+  store.toast(`已将 ${selectedBooks.value.length} 项移出「${dirName}」`, 'success');
   exitSelectMode();
 }
 
@@ -1271,13 +1343,22 @@ async function onDropBookToGroupDir(groupId: number) {
   onBookDragEnd();
   if (!srcUrl) return;
   const targets = selectedUrls.value.has(srcUrl) ? Array.from(selectedUrls.value) : [srcUrl];
+  const movingFromCurrentDir =
+    activeSection.value === 'groups' &&
+    currentGroupDirId.value !== null &&
+    currentGroupDirId.value !== groupId;
   for (const url of targets) {
     const b = store.books.find((x) => x.bookUrl === url);
-    if (b) await window.legado.saveBook({ ...b, group: groupId });
+    if (!b) continue;
+    const curIds = getBookGroupIds(b, customGroupIdSet.value);
+    const baseIds = movingFromCurrentDir
+      ? curIds.filter((id) => id !== currentGroupDirId.value)
+      : curIds;
+    await window.legado.saveBook(withBookGroupIds(b, [...baseIds, groupId]));
   }
   await store.reloadBooks();
   const dirName = customGroups.value.find((g) => g.groupId === groupId)?.groupName || '分组';
-  store.toast(`已移入「${dirName}」(${targets.length} 本)`, 'success');
+  store.toast(`已加入「${dirName}」(${targets.length} 本)`, 'success');
 }
 
 async function onDropBookToCollection(colId: string) {
@@ -1549,8 +1630,9 @@ async function confirmGroupDirDialog() {
       store.toast(`已更新目录「${name}」`, 'success');
     } else {
       const maxId = Math.max(0, ...store.bookGroups.map((g) => g.groupId));
+      const newId = maxId + 1;
       await window.legado.saveBookGroup({
-        groupId: maxId + 1,
+        groupId: newId,
         groupName: name,
         parentId,
         order: store.bookGroups.length,
@@ -1561,6 +1643,13 @@ async function confirmGroupDirDialog() {
       await store.reloadBooks();
       groupDirDialogOpen.value = false;
       store.toast(`已创建目录「${name}」`, 'success');
+      if (reopenBatchAfterCreateDir.value) {
+        reopenBatchAfterCreateDir.value = false;
+        const next = new Set(batchSelectedGroupIds.value);
+        next.add(newId);
+        batchSelectedGroupIds.value = next;
+        batchGroupDialogOpen.value = true;
+      }
     }
   } catch (e) {
     store.toast(`保存目录失败: ${(e as Error).message}`, 'error');
@@ -1584,8 +1673,12 @@ function openBookDetail(book: Book) {
   store.openBookInfo(book);
 }
 
-async function updateBookGroup(book: Book, groupId: number) {
-  await window.legado.saveBook({ ...book, group: groupId });
+async function toggleDetailBookGroup(book: Book, groupId: number) {
+  const cur = getBookGroupIds(book, customGroupIdSet.value);
+  const nextIds = cur.includes(groupId)
+    ? cur.filter((id) => id !== groupId)
+    : [...cur, groupId];
+  await window.legado.saveBook(withBookGroupIds(book, nextIds));
   await store.reloadBooks();
   detailBook.value = store.books.find((b) => b.bookUrl === book.bookUrl) || null;
 }
@@ -1835,6 +1928,28 @@ async function cacheNext50(book: Book) {
   display: flex;
   justify-content: center;
   padding: 4px 0 22px;
+}
+
+.batch-grp-hint {
+  font-size: 12px;
+  color: var(--lc-text-muted);
+  margin-bottom: 8px;
+}
+
+.batch-grp-name {
+  flex: 1;
+  text-align: left;
+}
+
+.col-pick-row.active {
+  border-color: var(--lc-accent);
+  color: var(--lc-accent);
+}
+
+.detail-group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .shelf-content {

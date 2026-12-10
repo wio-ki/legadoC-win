@@ -64,7 +64,9 @@ export interface Book {
   charset?: string;
   type: number;
   mediaType: MediaType;
-  group: number; // bitmask or custom groupId
+  group: number; // 主分组 ID（兼容旧数据与 WebDAV；多分组以 groupIds 为准）
+  /** 多分组 ID 列表：支持一本小说/短剧/漫画同时属于多个分组目录 */
+  groupIds?: number[];
   latestChapterTitle?: string;
   latestChapterTime: number;
   lastCheckTime: number;
@@ -138,6 +140,71 @@ export interface BookGroup {
   bookSort: number;
   onlyUpdateRead?: boolean;
   defaultShow?: boolean;
+}
+
+/**
+ * 读取书籍所属全部有效自定义分组 ID（支持多分组 groupIds + 兼容旧单分组 group 与 Android 位掩码）
+ */
+export function getBookGroupIds(
+  book: Pick<Book, 'group' | 'groupIds'>,
+  validCustomGroupIds?: ReadonlySet<number>,
+): number[] {
+  const filterValid = (ids: number[]) => {
+    const out: number[] = [];
+    const seen = new Set<number>();
+    for (const id of ids) {
+      if (!Number.isInteger(id) || id <= 0) continue;
+      if (validCustomGroupIds && !validCustomGroupIds.has(id)) continue;
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  };
+
+  if (Array.isArray(book.groupIds)) {
+    return filterValid(book.groupIds);
+  }
+  const legacy = book.group || 0;
+  if (legacy <= 0) return [];
+  if (!validCustomGroupIds) return [legacy];
+  if (validCustomGroupIds.has(legacy)) return [legacy];
+
+  // 兼容 Android 端 2^n 位掩码多分组导入
+  const bitMatched: number[] = [];
+  let reconstructed = 0;
+  for (const id of validCustomGroupIds) {
+    if (id > 0 && (id & (id - 1)) === 0 && (legacy & id) === id) {
+      bitMatched.push(id);
+      reconstructed |= id;
+    }
+  }
+  if (bitMatched.length > 0 && reconstructed === legacy) {
+    return bitMatched;
+  }
+  return [];
+}
+
+/**
+ * 构造更新后的多分组字段（同步维护 groupIds 与兼容字段 group）
+ */
+export function withBookGroupIds<T extends Pick<Book, 'group' | 'groupIds'>>(
+  book: T,
+  nextIds: number[],
+): T {
+  const clean: number[] = [];
+  const seen = new Set<number>();
+  for (const id of nextIds) {
+    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+    seen.add(id);
+    clean.push(id);
+  }
+  return {
+    ...book,
+    groupIds: clean,
+    group: clean[0] ?? 0,
+  };
 }
 
 export const BuiltinGroupIds = {

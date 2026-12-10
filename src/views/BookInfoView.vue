@@ -188,22 +188,84 @@
       </div>
     </footer>
 
-    <!-- 设置分组弹窗 -->
-    <GlassDialog v-model:open="groupPickerOpen" title="设置分组" width="400px">
-      <div class="grp-list">
+    <!-- 设置分组弹窗（支持多选同时加入多个分组 + 弹窗内直接新增根目录/子目录） -->
+    <GlassDialog
+      v-model:open="groupPickerOpen"
+      title="设置分组"
+      width="440px"
+      @update:open="(v) => { if (!v) newDirFormOpen = false; }"
+    >
+      <div class="grp-hint">支持多选：一本书/短剧可同时加入多个分组目录</div>
+      <div class="grp-list lc-scroll">
         <button
-          v-for="g in selectableGroups"
+          class="grp-row lc-surface"
+          :class="{ active: bookGroupIds.length === 0 }"
+          @click="clearBookGroups"
+        >
+          <span>未分组</span>
+          <Check v-if="bookGroupIds.length === 0" :size="16" />
+        </button>
+        <button
+          v-for="g in customGroupOptions"
           :key="g.groupId"
           class="grp-row lc-surface"
-          :class="{ active: book.group === g.groupId }"
-          @click="setBookGroup(g.groupId)"
+          :class="{ active: bookGroupIds.includes(g.groupId) }"
+          @click="toggleBookGroup(g.groupId)"
         >
-          <span>{{ g.groupName }}</span>
-          <Check v-if="book.group === g.groupId" :size="16" />
+          <span class="grp-row-label">
+            <Folder :size="14" />
+            <span>{{ g.groupName }}</span>
+          </span>
+          <Check v-if="bookGroupIds.includes(g.groupId)" :size="16" />
         </button>
       </div>
+
+      <!-- 内嵌新增目录/子目录表单 -->
+      <div v-if="newDirFormOpen" class="new-dir-box lc-surface">
+        <div class="new-dir-head">
+          <strong>新增目录 / 子目录</strong>
+          <button class="lc-btn sm ghost" @click="newDirFormOpen = false">收起</button>
+        </div>
+        <label class="new-dir-field">
+          <span>目录名称</span>
+          <input
+            v-model="newDirName"
+            class="lc-input"
+            placeholder="如：武侠、金庸、甜文..."
+            autofocus
+            @keydown.enter="createAndAssignGroupDir"
+          />
+        </label>
+        <label class="new-dir-field">
+          <span>上级目录</span>
+          <select v-model.number="newDirParentId" class="lc-select">
+            <option :value="0">已有分组（根目录）</option>
+            <option
+              v-for="g in customGroupOptions"
+              :key="g.groupId"
+              :value="g.groupId"
+            >
+              {{ g.groupName }}
+            </option>
+          </select>
+        </label>
+        <div class="new-dir-actions">
+          <button
+            class="lc-btn sm primary"
+            :disabled="!newDirName.trim()"
+            @click="createAndAssignGroupDir"
+          >
+            创建并加入此目录
+          </button>
+        </div>
+      </div>
+
       <template #footer>
-        <button class="lc-btn" @click="groupPickerOpen = false">关闭</button>
+        <button class="lc-btn" @click="openInlineNewDir">
+          <FolderPlus :size="15" />
+          <span>新增目录</span>
+        </button>
+        <button class="lc-btn primary" @click="groupPickerOpen = false">完成</button>
       </template>
     </GlassDialog>
 
@@ -295,13 +357,21 @@ import {
   BookmarkPlus,
   BookOpen,
   Check,
+  Folder,
+  FolderPlus,
   MoreVertical,
   Pencil,
   Share2,
   Trash2,
 } from 'lucide-vue-next';
 import { useAppStore } from '@/stores/appStore';
-import { BuiltinGroupIds, type Book, type BookChapter, type SearchResultBook } from '../../shared/types';
+import {
+  getBookGroupIds,
+  withBookGroupIds,
+  type Book,
+  type BookChapter,
+  type SearchResultBook,
+} from '../../shared/types';
 import BookCover from '@/components/BookCover.vue';
 import GlassDialog from '@/components/GlassDialog.vue';
 import SourceLoginDialog from '@/components/SourceLoginDialog.vue';
@@ -377,6 +447,9 @@ const loadingInfo = ref(false);
 const loadingToc = ref(false);
 const moreOpen = ref(false);
 const groupPickerOpen = ref(false);
+const newDirFormOpen = ref(false);
+const newDirName = ref('');
+const newDirParentId = ref(0);
 const changeSourceOpen = ref(false);
 const searchingOrigins = ref(false);
 const originCandidates = ref<SearchResultBook[]>(
@@ -422,6 +495,10 @@ const readDurationText = computed(() => {
   return `${h} 小时 ${m} 分钟`;
 });
 
+const customGroupIdSet = computed(
+  () => new Set(store.bookGroups.filter((g) => g.groupId > 0).map((g) => g.groupId)),
+);
+
 function formatGroupPath(groupId: number): string {
   const custom = store.bookGroups.filter((g) => g.groupId > 0);
   const parts: string[] = [];
@@ -432,22 +509,26 @@ function formatGroupPath(groupId: number): string {
     const g = custom.find((x) => x.groupId === cur);
     if (!g) break;
     parts.unshift(g.groupName);
-    cur = g.parentId && g.parentId > 0 ? g.parentId : null;
+    cur = g.parentId && g.parentId > 0 && customGroupIdSet.value.has(g.parentId) ? g.parentId : null;
   }
   return parts.join(' / ');
 }
 
-const selectableGroups = computed(() => [
-  { groupId: 0, groupName: '未分组' },
-  ...store.bookGroups
+const customGroupOptions = computed(() =>
+  store.bookGroups
     .filter((g) => g.groupId > 0)
     .map((g) => ({ groupId: g.groupId, groupName: formatGroupPath(g.groupId) || g.groupName }))
     .sort((a, b) => a.groupName.localeCompare(b.groupName, 'zh-Hans-CN')),
-]);
+);
+
+const bookGroupIds = computed(() => getBookGroupIds(book.value, customGroupIdSet.value));
 
 const currentGroupName = computed(() => {
-  if (!book.value.group || book.value.group === BuiltinGroupIds.IdUngrouped) return '未分组';
-  return formatGroupPath(book.value.group) || '未分组';
+  if (bookGroupIds.value.length === 0) return '未分组';
+  return bookGroupIds.value
+    .map((id) => formatGroupPath(id))
+    .filter(Boolean)
+    .join('、') || '未分组';
 });
 
 const displayedChapters = computed(() =>
@@ -600,14 +681,60 @@ async function refreshToc() {
   await doRefreshInfo();
 }
 
-async function setBookGroup(groupId: number) {
-  book.value.group = groupId;
+async function persistBookGroups(nextIds: number[], toastText?: string) {
+  book.value = withBookGroupIds(book.value, nextIds);
   if (inShelf.value) {
     await window.legado.saveBook({ ...book.value });
     await store.reloadBooks();
   }
-  groupPickerOpen.value = false;
-  store.toast('分组已更新', 'success');
+  if (toastText) store.toast(toastText, 'success');
+}
+
+async function toggleBookGroup(groupId: number) {
+  const cur = bookGroupIds.value;
+  const exists = cur.includes(groupId);
+  const nextIds = exists ? cur.filter((id) => id !== groupId) : [...cur, groupId];
+  await persistBookGroups(nextIds);
+}
+
+async function clearBookGroups() {
+  if (bookGroupIds.value.length === 0) return;
+  await persistBookGroups([], '已设为未分组');
+}
+
+function openInlineNewDir() {
+  newDirFormOpen.value = !newDirFormOpen.value;
+  if (newDirFormOpen.value) {
+    newDirName.value = '';
+    // 默认把当前已选最后一个分组作为便捷参考，或根目录
+    newDirParentId.value = 0;
+  }
+}
+
+async function createAndAssignGroupDir() {
+  const name = newDirName.value.trim();
+  if (!name) return;
+  const parentId = newDirParentId.value > 0 ? newDirParentId.value : null;
+  const maxId = Math.max(0, ...store.bookGroups.map((g) => g.groupId));
+  const newId = maxId + 1;
+  try {
+    await window.legado.saveBookGroup({
+      groupId: newId,
+      groupName: name,
+      parentId,
+      order: store.bookGroups.length,
+      enableRefresh: true,
+      show: true,
+      bookSort: -1,
+    });
+    await store.reloadBooks();
+    const nextIds = [...bookGroupIds.value, newId];
+    await persistBookGroups(nextIds, `已创建目录「${name}」并加入当前分组`);
+    newDirName.value = '';
+    newDirFormOpen.value = false;
+  } catch (e) {
+    store.toast(`创建目录失败: ${(e as Error).message}`, 'error');
+  }
 }
 
 function openChangeSource() {
@@ -1150,11 +1277,17 @@ onBeforeUnmount(() => {
   border-color: color-mix(in srgb, var(--lc-danger) 35%, transparent);
 }
 
+.grp-hint {
+  font-size: 12px;
+  color: var(--lc-text-muted);
+  margin-bottom: 8px;
+}
+
 .grp-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 50vh;
+  max-height: 42vh;
   overflow-y: auto;
 }
 
@@ -1166,9 +1299,44 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+.grp-row-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+}
+
 .grp-row.active {
   border-color: var(--lc-accent);
   color: var(--lc-accent);
+}
+
+.new-dir-box {
+  margin-top: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.new-dir-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.new-dir-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--lc-text-secondary);
+}
+
+.new-dir-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .edit-form {

@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import type {
-  AiChatSession,
+import {
+  getBookGroupIds,
+  withBookGroupIds,
+  type AiChatSession,
   AiCreationProviderConfig,
   AiProviderConfig,
   AppSettings,
@@ -382,8 +384,16 @@ export class LegadoStore {
     this.db.bookGroups = this.db.bookGroups
       .filter((g) => g.groupId !== groupId)
       .map((g) => (g.parentId === groupId ? { ...g, parentId } : g));
-    for (const b of this.db.books) {
-      if (b.group === groupId) b.group = parentId ?? 0;
+    for (let i = 0; i < this.db.books.length; i++) {
+      const b = this.db.books[i];
+      const ids = getBookGroupIds(b);
+      if (ids.includes(groupId)) {
+        const nextIds = ids.filter((id) => id !== groupId);
+        if (parentId && parentId > 0 && !nextIds.includes(parentId)) {
+          nextIds.push(parentId);
+        }
+        this.db.books[i] = withBookGroupIds(b, nextIds);
+      }
     }
     this.saveTable('bookGroups');
     this.saveTable('books');
