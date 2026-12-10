@@ -810,6 +810,7 @@ let preloadToken = 0;
 let inFlightPreloadKey = '';
 let inFlightPreloadPromise: Promise<void> | null = null;
 let preloadDeferTimer: ReturnType<typeof setTimeout> | null = null;
+let lastTailPreloadRetryKey = '';
 let prewarmImageHandles: HTMLImageElement[] = [];
 const chapterAudioUrl = ref<string | undefined>(undefined);
 const chapterVideoUrl = ref<string | undefined>(undefined);
@@ -979,7 +980,7 @@ const showAutoCurtain = computed(
 
 const curtainDisplayTitle = computed(() =>
   isCurtainCrossingChapter.value
-    ? nextChapterPreload.value?.title || ''
+    ? convertChinese(nextChapterPreload.value?.title || '')
     : displayTitle.value,
 );
 
@@ -1203,6 +1204,28 @@ watch(anyOverlayOpen, (open) => {
   if (!autoRead.active.value) return;
   if (open) autoRead.pause();
   else autoRead.resume();
+});
+
+// 临近章末（最后 2 页）若下一章预加载缺失（例如初始预加载偶发失败），自动补触发一次预加载，确保跨章卷帘无缝衔接到下一章首页
+watch([currentPage, totalPages, () => autoRead.active.value], ([page, total]) => {
+  if (
+    isScrollPageMode.value ||
+    loadingChapter.value ||
+    !book.value ||
+    total <= 0 ||
+    page < total - 2 ||
+    chapterIndex.value >= chapters.value.length - 1
+  ) {
+    return;
+  }
+  const nextIdx = chapterIndex.value + 1;
+  if (nextChapterPreload.value?.bookUrl === book.value.bookUrl && nextChapterPreload.value.index === nextIdx) {
+    return;
+  }
+  const retryKey = `${book.value.bookUrl}#${nextIdx}`;
+  if (lastTailPreloadRetryKey === retryKey || inFlightPreloadKey === retryKey) return;
+  lastTailPreloadRetryKey = retryKey;
+  scheduleNextChapterPreload(0);
 });
 
 // ==================== TTS ReadAloud（支持本书覆盖 > 全局 + V2 脚本 + 预取无静默降级） ====================
@@ -1493,6 +1516,7 @@ function cancelNextChapterPreload() {
   preloadToken++;
   inFlightPreloadKey = '';
   inFlightPreloadPromise = null;
+  lastTailPreloadRetryKey = '';
   nextChapterPreload.value = null;
   abortPrewarmImages();
 }
@@ -1682,11 +1706,15 @@ async function turnPage(delta: number, instant = false) {
   const next = currentPage.value + delta;
   if (next >= 0 && next < totalPages.value) {
     currentPage.value = next;
+    // 与翻页状态变更在同一同步 tick 内归零卷帘进度，避免 nextTick 刷出 1 帧的 N+2 页闪屏
+    if (instant) autoRead.coverProgress.value = 0;
   } else if (next >= totalPages.value && chapterIndex.value < chapters.value.length - 1) {
     // 对齐 Android ReadBook：无论自动翻页还是手动翻页，已预载下一章直接无缝瞬切
     if (promotePreloadedNextChapter()) {
+      if (instant) autoRead.coverProgress.value = 0;
       return;
     }
+    if (instant) autoRead.coverProgress.value = 0;
     await loadChapter(chapterIndex.value + 1);
     currentPage.value = 0;
   } else if (next < 0 && chapterIndex.value > 0) {

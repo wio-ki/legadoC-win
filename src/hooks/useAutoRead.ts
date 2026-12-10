@@ -101,10 +101,11 @@ export function useAutoRead(opts: AutoReadOptions) {
             }
           }
         } else {
-          // 左右分页卷帘：保持恒定行速推进，扫过本页最后一行内容后立即无缝翻下一页（不再空等底部大片空白）
-          const targetPct = Math.max(18, Math.min(100, clampedContentRatio() * 100));
-          coverProgress.value = Math.min(targetPct, coverProgress.value + (dtSec / speedSec) * 100);
-          if (coverProgress.value >= targetPct - 0.05) {
+          // 左右分页卷帘（1:1 复刻 Android AutoPager.computeOffset + onDraw）：
+          // 必须完整扫屏 0% -> 100% 再无缝切换下一页/下一章；
+          // 若按当前稀疏页内容高度提前截断，会导致下一章首页未卷帘部分瞬间弹出，且立刻从顶部覆绘吞掉刚出现的标题与首段。
+          coverProgress.value = Math.min(100, coverProgress.value + (dtSec / speedSec) * 100);
+          if (coverProgress.value >= 100 - 0.05) {
             void triggerAdvance(() => opts.onNextPage(true), true);
           }
         }
