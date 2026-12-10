@@ -1,7 +1,11 @@
 <template>
   <div
     class="reader-root"
-    :class="{ 'is-dark-paper': isDarkReader, 'bubble-invert': store.settings.reviewBubbleInvert }"
+    :class="{
+      'is-dark-paper': isDarkReader,
+      'bubble-invert': store.settings.reviewBubbleInvert,
+      'is-auto-reading': autoRead.active.value,
+    }"
     :style="rootStyle"
   >
     <!-- 短剧 / 视频模式（1:1 复刻 Android VideoPlayerActivity + VideoPlay.kt，严格仅预缓下一集） -->
@@ -1963,6 +1967,8 @@ function onToggleAutoRead() {
     activeSheet.value = null;
   } else {
     if (tts.playing.value) tts.stop();
+    selectionMenu.visible = false;
+    window.getSelection()?.removeAllRanges();
     autoRead.start();
     activeSheet.value = null;
     store.toast(`已开始自动翻页（${store.settings.autoReadSpeed || 10}s/页，点击屏幕中央调速）`);
@@ -2957,6 +2963,17 @@ onBeforeUnmount(() => {
   flex-direction: column;
   overflow: hidden;
   user-select: text;
+}
+
+/* 自动翻页进行中禁止文本 I 型光标与误选文字，保持清晰箭头指针（对齐 Android AutoPager.upSelectAble(false)） */
+.reader-root.is-auto-reading .rd-stage,
+.reader-root.is-auto-reading .rd-viewport,
+.reader-root.is-auto-reading .rd-article,
+.reader-root.is-auto-reading .rd-title,
+.reader-root.is-auto-reading .rd-para-wrap,
+.reader-root.is-auto-reading .rd-para {
+  cursor: default;
+  user-select: none;
 }
 
 .rd-bg-img {

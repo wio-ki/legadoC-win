@@ -22,10 +22,17 @@
           </div>
           <ChevronRight :size="16" class="pi-arrow" />
         </button>
-        <button v-if="matchItem('订阅源管理 RSS 订阅')" class="pref-item" @click="store.switchTab('rss')">
+        <button v-if="matchItem('订阅源管理 RSS 编辑 新增 导入')" class="pref-item" @click="openMySubPage('rss_sources')">
           <div class="pi-left">
             <strong>订阅源管理</strong>
-            <span>管理 RSS / Atom 订阅源与收藏文章（当前 {{ store.rssSources.length }} 个）</span>
+            <span>新建、编辑、启用/停用与管理 RSS / Atom 订阅源（当前 {{ store.rssSources.length }} 个）</span>
+          </div>
+          <ChevronRight :size="16" class="pi-arrow" />
+        </button>
+        <button v-if="matchItem('进入订阅页面 订阅 RSS 文章 收藏')" class="pref-item" @click="openMySubPage('rss')">
+          <div class="pi-left">
+            <strong>进入订阅页面</strong>
+            <span>浏览订阅源文章与收藏内容（已收藏 {{ store.rssStars.length }} 篇）</span>
           </div>
           <ChevronRight :size="16" class="pi-arrow" />
         </button>
@@ -200,13 +207,6 @@
             <label class="mini-check">
               <input
                 type="checkbox"
-                :checked="store.settings.showRssTab"
-                @change="store.saveSettings({ showRssTab: ($event.target as HTMLInputElement).checked })"
-              />订阅
-            </label>
-            <label class="mini-check">
-              <input
-                type="checkbox"
                 :checked="store.settings.showReadRecordTab"
                 @change="store.saveSettings({ showReadRecordTab: ($event.target as HTMLInputElement).checked })"
               />统计
@@ -253,7 +253,7 @@ function openMySubPage(target: Exclude<SubPage, null>) {
 }
 
 const GROUP_KEYWORDS: Record<string, string> = {
-  content: '书源管理 订阅源管理 RSS 替换净化 高亮规则',
+  content: '书源管理 订阅源管理 进入订阅页面 RSS 订阅 替换净化 高亮规则',
   appearance: '主题模式 主题设置 壁纸 液态玻璃 AI 设置 伴读 创作 净化',
   update: '更新 自动检查更新 加速镜像 下载',
   sync: '备份 恢复 WebDAV 同步 进度 缓存管理 Web 服务 局域网 手机',

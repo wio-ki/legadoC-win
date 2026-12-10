@@ -346,19 +346,44 @@ export class LegadoStore {
     return this.db.bookGroups;
   }
 
+  /** 防环校验：检查 candidateParentId 是否为 targetGroupId 的自身或后代分组 */
+  private isDescendantGroup(targetGroupId: number, candidateParentId?: number | null): boolean {
+    let cur = candidateParentId ?? null;
+    const visited = new Set<number>();
+    while (cur !== null && cur > 0) {
+      if (cur === targetGroupId) return true;
+      if (visited.has(cur)) return true;
+      visited.add(cur);
+      const g = this.db.bookGroups.find((x) => x.groupId === cur);
+      cur = g?.parentId ?? null;
+    }
+    return false;
+  }
+
   saveBookGroup(group: BookGroup): BookGroup[] {
-    const idx = this.db.bookGroups.findIndex((g) => g.groupId === group.groupId);
-    if (idx >= 0) this.db.bookGroups[idx] = group;
-    else this.db.bookGroups.push(group);
+    const normalized: BookGroup = {
+      ...group,
+      parentId: group.parentId && group.parentId > 0 ? group.parentId : null,
+    };
+    if (normalized.groupId > 0 && this.isDescendantGroup(normalized.groupId, normalized.parentId)) {
+      throw new Error('不能将分组移动到自身或其子目录中');
+    }
+    const idx = this.db.bookGroups.findIndex((g) => g.groupId === normalized.groupId);
+    if (idx >= 0) this.db.bookGroups[idx] = normalized;
+    else this.db.bookGroups.push(normalized);
     this.saveTable('bookGroups');
     return this.db.bookGroups;
   }
 
   deleteBookGroup(groupId: number): BookGroup[] {
     if (groupId < 0) return this.db.bookGroups;
-    this.db.bookGroups = this.db.bookGroups.filter((g) => g.groupId !== groupId);
+    const target = this.db.bookGroups.find((g) => g.groupId === groupId);
+    const parentId = target?.parentId && target.parentId > 0 ? target.parentId : null;
+    this.db.bookGroups = this.db.bookGroups
+      .filter((g) => g.groupId !== groupId)
+      .map((g) => (g.parentId === groupId ? { ...g, parentId } : g));
     for (const b of this.db.books) {
-      if (b.group === groupId) b.group = 0;
+      if (b.group === groupId) b.group = parentId ?? 0;
     }
     this.saveTable('bookGroups');
     this.saveTable('books');

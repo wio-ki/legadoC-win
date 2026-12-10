@@ -422,14 +422,32 @@ const readDurationText = computed(() => {
   return `${h} 小时 ${m} 分钟`;
 });
 
+function formatGroupPath(groupId: number): string {
+  const custom = store.bookGroups.filter((g) => g.groupId > 0);
+  const parts: string[] = [];
+  const visited = new Set<number>();
+  let cur: number | null = groupId;
+  while (cur !== null && cur > 0 && !visited.has(cur)) {
+    visited.add(cur);
+    const g = custom.find((x) => x.groupId === cur);
+    if (!g) break;
+    parts.unshift(g.groupName);
+    cur = g.parentId && g.parentId > 0 ? g.parentId : null;
+  }
+  return parts.join(' / ');
+}
+
 const selectableGroups = computed(() => [
   { groupId: 0, groupName: '未分组' },
-  ...store.bookGroups.filter((g) => g.groupId > 0),
+  ...store.bookGroups
+    .filter((g) => g.groupId > 0)
+    .map((g) => ({ groupId: g.groupId, groupName: formatGroupPath(g.groupId) || g.groupName }))
+    .sort((a, b) => a.groupName.localeCompare(b.groupName, 'zh-Hans-CN')),
 ]);
 
 const currentGroupName = computed(() => {
   if (!book.value.group || book.value.group === BuiltinGroupIds.IdUngrouped) return '未分组';
-  return store.bookGroups.find((g) => g.groupId === book.value.group)?.groupName || '未分组';
+  return formatGroupPath(book.value.group) || '未分组';
 });
 
 const displayedChapters = computed(() =>

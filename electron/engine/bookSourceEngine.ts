@@ -1005,125 +1005,145 @@ export class BookSourceEngine {
     return updated;
   }
 
+  private markBookUpdateError(bookUrl: string) {
+    const existing = this.store.getBook(bookUrl);
+    if (!existing) return;
+    const nextType = (existing.type || BookType.text) | BookType.updateError;
+    if (nextType !== existing.type) {
+      existing.type = nextType;
+      existing.lastCheckTime = Date.now();
+      this.store.saveBook(existing);
+    }
+  }
+
   async fetchChapters(book: Book): Promise<BookChapter[]> {
     if (book.origin === 'loc_book') return this.store.getChapters(book.bookUrl);
     const source = this.store.getBookSource(book.origin);
     if (!source || !source.ruleToc?.chapterList) {
+      this.markBookUpdateError(book.bookUrl);
       throw new Error(`书源 ${book.originName} 缺少目录规则`);
     }
 
-    let currentBook = book;
-    if (!currentBook.tocUrl) {
-      currentBook = await this.fetchBookInfo(book);
-    }
+    try {
+      let currentBook = book;
+      if (!currentBook.tocUrl) {
+        currentBook = await this.fetchBookInfo(book);
+      }
 
-    const chapters: BookChapter[] = [];
-    const seenUrls = new Set<string>();
-    let nextUrl: string | null = currentBook.tocUrl || currentBook.bookUrl;
-    let pageGuard = 0;
+      const chapters: BookChapter[] = [];
+      const seenUrls = new Set<string>();
+      let nextUrl: string | null = currentBook.tocUrl || currentBook.bookUrl;
+      let pageGuard = 0;
 
-    while (nextUrl && pageGuard < 30 && !seenUrls.has(nextUrl)) {
-      seenUrls.add(nextUrl);
-      pageGuard++;
-      const ctx: RuleContext = {
-        baseUrl: nextUrl,
-        source,
-        book: currentBook,
-        variables: {},
-        store: this.store,
-      };
-      const spec = buildUrlSpec(nextUrl, ctx);
-      const { body, finalUrl } = await executeNetworkRequest(spec, ctx);
-      ctx.baseUrl = finalUrl;
-
-      let workBody = body;
-      if (source.ruleToc.preUpdateJs) {
-        const pre = await this.jsRuntime.execute({
+      while (nextUrl && pageGuard < 30 && !seenUrls.has(nextUrl)) {
+        seenUrls.add(nextUrl);
+        pageGuard++;
+        const ctx: RuleContext = {
+          baseUrl: nextUrl,
           source,
-          code: source.ruleToc.preUpdateJs,
-          includeLoginJs: true,
-          result: workBody,
-          baseUrl: finalUrl,
           book: currentBook,
-          variables: ctx.variables,
-          mainWindow: this.mainWindow,
-        });
-        if (pre.ok && typeof pre.value === 'string' && pre.value.trim()) workBody = pre.value;
-        if (pre.variables) Object.assign(ctx.variables, pre.variables);
-      }
+          variables: {},
+          store: this.store,
+        };
+        const spec = buildUrlSpec(nextUrl, ctx);
+        const { body, finalUrl } = await executeNetworkRequest(spec, ctx);
+        ctx.baseUrl = finalUrl;
 
-      const reverse = source.ruleToc.chapterList.startsWith('-');
-      const listRule = reverse ? source.ruleToc.chapterList.slice(1) : source.ruleToc.chapterList;
-      const { elements: rawItems, updatedBookType } = await this.evalElementsPipelineAsync(
-        workBody,
-        listRule,
-        ctx,
-        { source },
-      );
-      if (updatedBookType !== undefined) {
-        currentBook.type = updatedBookType;
-        currentBook.mediaType = mediaTypeFromBookType(updatedBookType);
-      }
-      const items = reverse ? rawItems.reverse() : rawItems;
+        let workBody = body;
+        if (source.ruleToc.preUpdateJs) {
+          const pre = await this.jsRuntime.execute({
+            source,
+            code: source.ruleToc.preUpdateJs,
+            includeLoginJs: true,
+            result: workBody,
+            baseUrl: finalUrl,
+            book: currentBook,
+            variables: ctx.variables,
+            mainWindow: this.mainWindow,
+          });
+          if (pre.ok && typeof pre.value === 'string' && pre.value.trim()) workBody = pre.value;
+          if (pre.variables) Object.assign(ctx.variables, pre.variables);
+        }
 
-      const chUrls = await this.evalFieldForItemsAsync(
-        items,
-        source.ruleToc.chapterUrl,
-        ctx,
-        source,
-      );
-
-      for (let i = 0; i < items.length; i++) {
-        const el = items[i];
-        const title = evaluateStringRule(el, source.ruleToc.chapterName, ctx).trim();
-        const rawUrl = (chUrls[i] || '').trim();
-        if (!title) continue;
-        const chUrl = rawUrl
-          ? /^data:/i.test(rawUrl)
-            ? rawUrl
-            : resolveUrl(finalUrl, rawUrl)
-          : `${finalUrl}#ch-${chapters.length}`;
-        const isVolume = source.ruleToc.isVolume
-          ? Boolean(evaluateStringRule(el, source.ruleToc.isVolume, ctx))
-          : false;
-        chapters.push({
-          url: chUrl,
-          title,
-          bookUrl: currentBook.bookUrl,
-          baseUrl: finalUrl,
-          index: chapters.length,
-          isVolume,
-        });
-      }
-
-      if (source.ruleToc.nextTocUrl) {
-        const rawNext = await this.evalStringPipelineAsync(
+        const reverse = source.ruleToc.chapterList.startsWith('-');
+        const listRule = reverse ? source.ruleToc.chapterList.slice(1) : source.ruleToc.chapterList;
+        const { elements: rawItems, updatedBookType } = await this.evalElementsPipelineAsync(
           workBody,
-          source.ruleToc.nextTocUrl,
+          listRule,
           ctx,
           { source },
         );
-        nextUrl = rawNext
-          ? /^data:/i.test(rawNext)
-            ? rawNext
-            : resolveUrl(finalUrl, rawNext)
-          : null;
-      } else {
-        nextUrl = null;
-      }
-    }
+        if (updatedBookType !== undefined) {
+          currentBook.type = updatedBookType;
+          currentBook.mediaType = mediaTypeFromBookType(updatedBookType);
+        }
+        const items = reverse ? rawItems.reverse() : rawItems;
 
-    if (chapters.length > 0) {
-      this.store.saveChapters(currentBook.bookUrl, chapters);
-      const prevCount = currentBook.totalChapterNum || 0;
-      currentBook.totalChapterNum = chapters.length;
-      currentBook.latestChapterTitle = chapters[chapters.length - 1].title;
-      currentBook.latestChapterTime = Date.now();
-      currentBook.lastCheckTime = Date.now();
-      currentBook.lastCheckCount = Math.max(0, chapters.length - prevCount);
-      this.store.saveBook(currentBook);
+        const chUrls = await this.evalFieldForItemsAsync(
+          items,
+          source.ruleToc.chapterUrl,
+          ctx,
+          source,
+        );
+
+        for (let i = 0; i < items.length; i++) {
+          const el = items[i];
+          const title = evaluateStringRule(el, source.ruleToc.chapterName, ctx).trim();
+          const rawUrl = (chUrls[i] || '').trim();
+          if (!title) continue;
+          const chUrl = rawUrl
+            ? /^data:/i.test(rawUrl)
+              ? rawUrl
+              : resolveUrl(finalUrl, rawUrl)
+            : `${finalUrl}#ch-${chapters.length}`;
+          const isVolume = source.ruleToc.isVolume
+            ? Boolean(evaluateStringRule(el, source.ruleToc.isVolume, ctx))
+            : false;
+          chapters.push({
+            url: chUrl,
+            title,
+            bookUrl: currentBook.bookUrl,
+            baseUrl: finalUrl,
+            index: chapters.length,
+            isVolume,
+          });
+        }
+
+        if (source.ruleToc.nextTocUrl) {
+          const rawNext = await this.evalStringPipelineAsync(
+            workBody,
+            source.ruleToc.nextTocUrl,
+            ctx,
+            { source },
+          );
+          nextUrl = rawNext
+            ? /^data:/i.test(rawNext)
+              ? rawNext
+              : resolveUrl(finalUrl, rawNext)
+            : null;
+        } else {
+          nextUrl = null;
+        }
+      }
+
+      if (chapters.length > 0) {
+        this.store.saveChapters(currentBook.bookUrl, chapters);
+        const prevCount = currentBook.totalChapterNum || 0;
+        currentBook.type = (currentBook.type || BookType.text) & ~BookType.updateError;
+        currentBook.totalChapterNum = chapters.length;
+        currentBook.latestChapterTitle = chapters[chapters.length - 1].title;
+        currentBook.latestChapterTime = Date.now();
+        currentBook.lastCheckTime = Date.now();
+        currentBook.lastCheckCount = Math.max(0, chapters.length - prevCount);
+        this.store.saveBook(currentBook);
+      } else {
+        this.markBookUpdateError(currentBook.bookUrl);
+      }
+      return chapters;
+    } catch (err) {
+      this.markBookUpdateError(book.bookUrl);
+      throw err;
     }
-    return chapters;
   }
 
   /** 执行正文/详情页内嵌交互脚本（段评气泡、神评论、本章说、书籍讨论 showCmt(...) 等） */

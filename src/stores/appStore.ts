@@ -25,17 +25,19 @@ import type {
   TtsScriptEngine,
   TtsVoiceInfo,
 } from '../../shared/types';
-import { BuiltinGroupIds } from '../../shared/types';
 import type { ExploreCategoryDto, UpdateStateDto } from '../../shared/ipcApi';
 import { DEFAULT_SETTINGS, READER_THEMES } from '../../shared/defaults';
 
-export type MainTab = 'bookshelf' | 'discovery' | 'rss' | 'read_record' | 'my';
+export type MainTab = 'bookshelf' | 'discovery' | 'read_record' | 'my';
+export type ShelfSection = 'recent' | 'groups' | 'ungrouped' | 'error';
 export type SubPage =
   | null
   | 'search'
   | 'book_info'
   | 'reader'
   | 'sources'
+  | 'rss'
+  | 'rss_sources'
   | 'replace'
   | 'highlights'
   | 'tts'
@@ -99,8 +101,10 @@ export interface DiscoverSessionState {
 
 export interface ShelfSessionState {
   primaryMediaFilter: number;
-  activeGroupId: number;
+  activeSection: ShelfSection;
+  currentGroupDirId: number | null;
   currentCollectionId: string | null;
+  recentLimit: number;
   filterText: string;
   scrollTop: number;
 }
@@ -162,8 +166,10 @@ function createEmptyDiscoverSession(): DiscoverSessionState {
 function createEmptyShelfSession(): ShelfSessionState {
   return {
     primaryMediaFilter: -1,
-    activeGroupId: BuiltinGroupIds.IdAll,
+    activeSection: 'recent',
+    currentGroupDirId: null,
     currentCollectionId: null,
+    recentLimit: 12,
     filterText: '',
     scrollTop: 0,
   };

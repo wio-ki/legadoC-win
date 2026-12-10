@@ -20,18 +20,21 @@
           </div>
         </template>
 
-        <!-- 子页面（阅读器 / 书籍详情 / 搜索 / 书源 / AI / 设置中心） -->
+        <!-- 子页面（阅读器 / 书籍详情 / 搜索 / 书源 / 订阅 / AI / 设置中心） -->
         <ReaderView v-else-if="store.subPage === 'reader'" />
         <BookInfoView v-else-if="store.subPage === 'book_info'" />
         <SearchView v-else-if="store.subPage === 'search'" />
         <SourcesView v-else-if="store.subPage === 'sources'" />
+        <RssView
+          v-else-if="store.subPage === 'rss' || store.subPage === 'rss_sources'"
+          :mode="store.subPage === 'rss_sources' ? 'manage' : 'read'"
+        />
         <AiCenterView v-else-if="store.subPage === 'ai_center'" />
         <SettingsHubView v-else-if="store.subPage" />
 
-        <!-- 5 大主标签页 -->
+        <!-- 4 大主标签页 -->
         <ShelfView v-else-if="store.activeTab === 'bookshelf'" />
         <DiscoverView v-else-if="store.activeTab === 'discovery'" />
-        <RssView v-else-if="store.activeTab === 'rss'" />
         <ReadRecordView v-else-if="store.activeTab === 'read_record'" />
         <MyView v-else />
       </main>

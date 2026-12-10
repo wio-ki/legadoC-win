@@ -71,8 +71,8 @@
           <button class="so-item" @click="shelfMenuOpen = false; refreshAllBooks()">更新目录</button>
           <button class="so-item" @click="shelfMenuOpen = false; pickLocalBooks()">添加本地</button>
           <button class="so-item" @click="shelfMenuOpen = false; enterSelectMode()">书架管理</button>
+          <button class="so-item" @click="shelfMenuOpen = false; openCreateGroupDir(currentGroupDirId)">新增分组目录</button>
           <button class="so-item" @click="shelfMenuOpen = false; openCreateCollection()">新建合集</button>
-          <button class="so-item" @click="shelfMenuOpen = false; newGroupDialog = true">分组管理</button>
           <button class="so-item" @click="shelfMenuOpen = false; toggleLayout()">
             书架布局（当前：{{ store.settings.bookshelfLayout === 'grid' ? '网格' : '列表' }}）
           </button>
@@ -82,43 +82,185 @@
       </div>
     </div>
 
-    <!-- 二级分组 Tab 条 -->
+    <!-- 精简 4 分区标签条：最近 / 已有分组 / 未分组 / 更新失败 -->
     <div v-if="!currentCollection" class="group-bar">
-      <button
-        v-for="g in store.bookGroups"
-        :key="g.groupId"
-        class="lc-chip"
-        :class="{ active: activeGroupId === g.groupId }"
-        @click="activeGroupId = g.groupId"
-      >
-        {{ g.groupName }}
-      </button>
-      <button class="lc-chip add-group" title="新建分组" @click="newGroupDialog = true">
-        <Plus :size="13" />
-        <span>分组</span>
-      </button>
+      <div class="group-tabs">
+        <button
+          class="lc-chip"
+          :class="{ active: activeSection === 'recent' }"
+          @click="switchSection('recent')"
+        >
+          最近
+        </button>
+        <button
+          class="lc-chip"
+          :class="{ active: activeSection === 'groups' }"
+          @click="switchSection('groups')"
+        >
+          已有分组
+          <span v-if="customGroups.length" class="chip-cnt">({{ customGroups.length }})</span>
+        </button>
+        <button
+          class="lc-chip"
+          :class="{ active: activeSection === 'ungrouped' }"
+          @click="switchSection('ungrouped')"
+        >
+          未分组
+          <span v-if="ungroupedCount" class="chip-cnt">({{ ungroupedCount }})</span>
+        </button>
+        <button
+          class="lc-chip"
+          :class="{ active: activeSection === 'error', 'chip-danger': errorBooksCount > 0 && activeSection !== 'error' }"
+          @click="switchSection('error')"
+        >
+          更新失败
+          <span v-if="errorBooksCount" class="chip-cnt">({{ errorBooksCount }})</span>
+        </button>
+      </div>
+
+      <!-- 最近视图条数调节 -->
+      <div v-if="activeSection === 'recent' && !filterText.trim()" class="bar-extra">
+        <span class="bar-hint">最近阅读</span>
+        <button
+          v-for="opt in RECENT_LIMIT_OPTIONS"
+          :key="opt.value"
+          class="mini-pill"
+          :class="{ active: recentLimit === opt.value }"
+          @click="recentLimit = opt.value"
+        >
+          {{ opt.label }}
+        </button>
+      </div>
+
+      <!-- 更新失败快捷操作 -->
+      <div v-else-if="activeSection === 'error' && errorBooksCount > 0" class="bar-extra">
+        <button class="lc-btn sm primary" :disabled="refreshing" @click="retryFailedBooks">
+          <RefreshCw :size="13" :class="{ spin: refreshing }" />
+          <span>重试失败项</span>
+        </button>
+        <button class="lc-btn sm ghost" :disabled="refreshing" @click="clearAllUpdateErrors">
+          清空标记
+        </button>
+      </div>
     </div>
 
-    <!-- 主内容区域：合集 + 书籍 -->
+    <!-- 「已有分组」文件目录式面包屑与新增目录条 -->
+    <div v-if="!currentCollection && activeSection === 'groups'" class="dir-bar lc-surface">
+      <div class="dir-crumbs">
+        <button
+          v-if="currentGroupDirId !== null"
+          class="lc-icon-btn sm-btn"
+          title="返回上级目录"
+          @click="goParentGroupDir"
+        >
+          <ArrowLeft :size="16" />
+        </button>
+        <button
+          class="crumb-btn"
+          :class="{ current: currentGroupDirId === null }"
+          @click="enterGroupDir(null)"
+        >
+          <Folder :size="14" />
+          <span>已有分组</span>
+        </button>
+        <template v-for="(crumb, idx) in groupBreadcrumbs" :key="crumb.groupId">
+          <ChevronRight :size="13" class="crumb-sep" />
+          <button
+            class="crumb-btn"
+            :class="{ current: idx === groupBreadcrumbs.length - 1 }"
+            @click="enterGroupDir(crumb.groupId)"
+          >
+            {{ crumb.groupName }}
+          </button>
+        </template>
+      </div>
+
+      <div class="dir-actions">
+        <button
+          v-if="currentGroupDir"
+          class="lc-btn sm ghost"
+          @click="openManageGroupDir(currentGroupDir)"
+        >
+          管理目录
+        </button>
+        <button class="lc-btn sm primary" @click="openCreateGroupDir(currentGroupDirId)">
+          <FolderPlus :size="14" />
+          <span>{{ currentGroupDirId ? '新增子目录' : '新增目录' }}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 主内容区域：目录 + 合集 + 书籍 -->
     <div ref="shelfScrollRef" class="shelf-content lc-scroll" @scroll.passive="onShelfScroll">
       <div
-        v-if="childCollections.length === 0 && visibleBooks.length === 0"
+        v-if="childGroupDirs.length === 0 && childCollections.length === 0 && visibleBooks.length === 0"
         class="lc-empty shelf-empty"
       >
         <BookOpen :size="48" stroke-width="1.4" />
-        <div class="empty-title">{{ currentCollection ? '当前合集暂无书籍' : '书架还是空的' }}</div>
-        <div class="empty-sub">
-          直接拖拽 <strong>TXT / EPUB / CBZ</strong> 文件到这里，或点击右下角搜索球在线搜书
-        </div>
+        <div class="empty-title">{{ emptyStateTitle }}</div>
+        <div class="empty-sub">{{ emptyStateSub }}</div>
         <div class="empty-actions">
-          <button class="lc-btn primary" @click="pickLocalBooks">导入本地书籍</button>
-          <button class="lc-btn" @click="store.openSearch()">在线搜书</button>
-          <button class="lc-btn" @click="openSubPage('sources')">导入书源</button>
+          <button
+            v-if="activeSection === 'groups' && !currentCollection"
+            class="lc-btn primary"
+            @click="openCreateGroupDir(currentGroupDirId)"
+          >
+            {{ currentGroupDirId ? '新增子目录' : '新增分组目录' }}
+          </button>
+          <button
+            v-else-if="activeSection === 'error'"
+            class="lc-btn primary"
+            :disabled="refreshing"
+            @click="refreshAllBooks"
+          >
+            检查书架更新
+          </button>
+          <template v-else>
+            <button class="lc-btn primary" @click="pickLocalBooks">导入本地书籍</button>
+            <button class="lc-btn" @click="store.openSearch()">在线搜书</button>
+            <button class="lc-btn" @click="openSubPage('sources')">导入书源</button>
+          </template>
         </div>
       </div>
 
       <!-- 网格视图 -->
       <div v-else-if="store.settings.bookshelfLayout === 'grid'" class="shelf-grid">
+        <!-- 多级分组目录卡片（仅在「已有分组」中显示，支持拖入书籍 & 右键管理） -->
+        <div
+          v-for="dir in childGroupDirs"
+          :key="`dir_${dir.groupId}`"
+          class="col-card"
+          :class="{ 'drop-target': dragHoverGroupDirId === dir.groupId }"
+          @click="enterGroupDir(dir.groupId)"
+          @contextmenu.prevent="openManageGroupDir(dir)"
+          @dragover.prevent="draggingBookUrl && (dragHoverGroupDirId = dir.groupId)"
+          @dragleave="dragHoverGroupDirId === dir.groupId && (dragHoverGroupDirId = null)"
+          @drop.prevent.stop="onDropBookToGroupDir(dir.groupId)"
+        >
+          <div class="col-collage lc-surface dir-folder-card">
+            <div v-for="(coverBook, idx) in getGroupDirPreviewBooks(dir.groupId)" :key="idx" class="mini-cover">
+              <BookCover
+                :name="coverBook.name"
+                :author="coverBook.author"
+                :cover-url="coverBook.customCoverUrl || coverBook.coverUrl"
+                :media-type="coverBook.mediaType"
+              />
+            </div>
+            <div v-if="getGroupDirPreviewBooks(dir.groupId).length === 0" class="mini-empty">
+              <Folder :size="30" />
+            </div>
+            <button
+              class="dir-manage-dot"
+              title="重命名 / 移动 / 删除目录"
+              @click.stop="openManageGroupDir(dir)"
+            >
+              <MoreVertical :size="14" />
+            </button>
+          </div>
+          <div class="card-title" :title="dir.groupName">{{ dir.groupName }}</div>
+          <div class="card-sub">{{ formatGroupDirSub(dir.groupId) }}</div>
+        </div>
+
         <!-- 嵌套合集卡片（4 图拼贴封面 + 支持直接拖拽书籍移入） -->
         <div
           v-for="col in childCollections"
@@ -190,6 +332,27 @@
       <!-- 列表视图 -->
       <div v-else class="shelf-list">
         <div
+          v-for="dir in childGroupDirs"
+          :key="`ldir_${dir.groupId}`"
+          class="list-row lc-surface"
+          :class="{ 'drop-target': dragHoverGroupDirId === dir.groupId }"
+          @click="enterGroupDir(dir.groupId)"
+          @contextmenu.prevent="openManageGroupDir(dir)"
+          @dragover.prevent="draggingBookUrl && (dragHoverGroupDirId = dir.groupId)"
+          @dragleave="dragHoverGroupDirId === dir.groupId && (dragHoverGroupDirId = null)"
+          @drop.prevent.stop="onDropBookToGroupDir(dir.groupId)"
+        >
+          <div class="list-folder-icon">
+            <Folder :size="24" />
+          </div>
+          <div class="list-meta">
+            <div class="list-title">{{ dir.groupName }}</div>
+            <div class="list-sub">分组目录 · {{ formatGroupDirSub(dir.groupId) }}</div>
+          </div>
+          <button class="lc-btn sm ghost" @click.stop="openManageGroupDir(dir)">管理</button>
+        </div>
+
+        <div
           v-for="col in childCollections"
           :key="col.id"
           class="list-row lc-surface"
@@ -233,6 +396,15 @@
           </div>
           <button class="lc-btn sm" @click.stop="openBookDetail(item.book)">详情</button>
         </div>
+      </div>
+
+      <div
+        v-if="activeSection === 'recent' && !filterText.trim() && recentLimit > 0 && recentTotalCount > visibleBooks.length"
+        class="recent-more-wrap"
+      >
+        <button class="lc-btn sm" @click="recentLimit = 0">
+          展开全部最近记录 ({{ recentTotalCount }})
+        </button>
       </div>
     </div>
 
@@ -282,20 +454,24 @@
       </button>
     </footer>
 
-    <!-- 批量加入分组弹窗 -->
-    <GlassDialog v-model:open="batchGroupDialogOpen" title="加入分组" width="380px">
+    <!-- 批量加入分组弹窗（支持多级目录路径 + 快捷新建） -->
+    <GlassDialog v-model:open="batchGroupDialogOpen" title="加入分组目录" width="420px">
       <div class="col-picker-list">
         <button class="col-pick-row lc-surface" @click="applyBatchGroup(0)">未分组</button>
         <button
-          v-for="g in store.bookGroups.filter((x) => x.groupId > 0)"
-          :key="g.groupId"
+          v-for="item in flatGroupOptions"
+          :key="item.groupId"
           class="col-pick-row lc-surface"
-          @click="applyBatchGroup(g.groupId)"
+          @click="applyBatchGroup(item.groupId)"
         >
-          {{ g.groupName }}
+          <Folder :size="15" />
+          <span>{{ item.label }}</span>
         </button>
       </div>
       <template #footer>
+        <button class="lc-btn" @click="batchGroupDialogOpen = false; openCreateGroupDir(currentGroupDirId)">
+          新增目录
+        </button>
         <button class="lc-btn" @click="batchGroupDialogOpen = false">取消</button>
       </template>
     </GlassDialog>
@@ -355,18 +531,49 @@
       </template>
     </GlassDialog>
 
-    <!-- 无头弹窗：新建分组 -->
-    <GlassDialog v-model:open="newGroupDialog" title="新建自定义分组" width="380px">
-      <input
-        v-model="newGroupName"
-        class="lc-input"
-        placeholder="分组名称（如：追更中、完结经典）"
-        autofocus
-        @keydown.enter="createCustomGroup"
-      />
+    <!-- 无头弹窗：新建 / 编辑多级分组目录 -->
+    <GlassDialog
+      v-model:open="groupDirDialogOpen"
+      :title="editingGroupDir ? '管理分组目录' : '新增分组目录'"
+      width="420px"
+    >
+      <div class="dir-form-stack">
+        <label class="dir-field">
+          <span>目录名称</span>
+          <input
+            v-model="groupDirNameInput"
+            class="lc-input"
+            placeholder="如：追更中、短剧、甜文..."
+            autofocus
+            @keydown.enter="confirmGroupDirDialog"
+          />
+        </label>
+        <label class="dir-field">
+          <span>上级目录</span>
+          <select v-model.number="groupDirParentInput" class="lc-select">
+            <option :value="0">已有分组（根目录）</option>
+            <option
+              v-for="opt in validParentGroupOptions"
+              :key="opt.groupId"
+              :value="opt.groupId"
+            >
+              {{ opt.label }}
+            </option>
+          </select>
+        </label>
+      </div>
       <template #footer>
-        <button class="lc-btn" @click="newGroupDialog = false">取消</button>
-        <button class="lc-btn primary" @click="createCustomGroup">创建</button>
+        <button
+          v-if="editingGroupDir"
+          class="lc-btn danger"
+          @click="deleteEditingGroupDir"
+        >
+          删除目录
+        </button>
+        <button class="lc-btn" @click="groupDirDialogOpen = false">取消</button>
+        <button class="lc-btn primary" @click="confirmGroupDirDialog">
+          {{ editingGroupDir ? '保存' : '创建' }}
+        </button>
       </template>
     </GlassDialog>
 
@@ -397,11 +604,11 @@
               >
                 <option :value="0">未分组</option>
                 <option
-                  v-for="g in store.bookGroups.filter((x) => x.groupId > 0)"
-                  :key="g.groupId"
-                  :value="g.groupId"
+                  v-for="opt in flatGroupOptions"
+                  :key="opt.groupId"
+                  :value="opt.groupId"
                 >
-                  {{ g.groupName }}
+                  {{ opt.label }}
                 </option>
               </select>
             </div>
@@ -441,6 +648,7 @@ import {
   ArrowLeft,
   BookOpen,
   Check,
+  ChevronRight,
   CornerUpRight,
   Folder,
   FolderPlus,
@@ -448,15 +656,21 @@ import {
   Info,
   Layers,
   MoreVertical,
-  Plus,
   RefreshCw,
   Trash2,
   Upload,
 } from 'lucide-vue-next';
-import { useAppStore } from '@/stores/appStore';
-import { BuiltinGroupIds, type Book, type BookCollection } from '../../shared/types';
+import { useAppStore, type ShelfSection } from '@/stores/appStore';
+import { BookType, type Book, type BookCollection, type BookGroup } from '../../shared/types';
 import BookCover from '@/components/BookCover.vue';
 import GlassDialog from '@/components/GlassDialog.vue';
+
+const RECENT_LIMIT_OPTIONS = [
+  { value: 8, label: '8' },
+  { value: 12, label: '12' },
+  { value: 24, label: '24' },
+  { value: 0, label: '全部' },
+] as const;
 
 const store = useAppStore();
 const shelfScrollRef = ref<HTMLElement | null>(null);
@@ -467,10 +681,22 @@ const primaryMediaFilter = computed({
     store.shelfSession.primaryMediaFilter = v;
   },
 });
-const activeGroupId = computed({
-  get: () => store.shelfSession.activeGroupId,
+const activeSection = computed<ShelfSection>({
+  get: () => store.shelfSession.activeSection,
+  set: (v: ShelfSection) => {
+    store.shelfSession.activeSection = v;
+  },
+});
+const currentGroupDirId = computed<number | null>({
+  get: () => store.shelfSession.currentGroupDirId,
+  set: (v: number | null) => {
+    store.shelfSession.currentGroupDirId = v;
+  },
+});
+const recentLimit = computed<number>({
+  get: () => store.shelfSession.recentLimit,
   set: (v: number) => {
-    store.shelfSession.activeGroupId = v;
+    store.shelfSession.recentLimit = v;
   },
 });
 const currentCollectionId = computed({
@@ -496,13 +722,156 @@ const collectionDialogOpen = ref(false);
 const editingCollection = ref<BookCollection | null>(null);
 const collectionNameInput = ref('');
 const moveColDialogOpen = ref(false);
-const newGroupDialog = ref(false);
-const newGroupName = ref('');
+const groupDirDialogOpen = ref(false);
+const editingGroupDir = ref<BookGroup | null>(null);
+const groupDirNameInput = ref('');
+const groupDirParentInput = ref<number>(0);
 const detailDialogOpen = ref(false);
 const detailBook = ref<Book | null>(null);
 const draggingBookUrl = ref<string | null>(null);
 const dragHoverColId = ref<string | null>(null);
+const dragHoverGroupDirId = ref<number | null>(null);
 const dragHoverBookUrl = ref<string | null>(null);
+
+const customGroups = computed(() =>
+  store.bookGroups
+    .filter((g) => g.groupId > 0)
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.groupId - b.groupId),
+);
+
+const customGroupIdSet = computed(() => new Set(customGroups.value.map((g) => g.groupId)));
+
+const currentGroupDir = computed(() =>
+  currentGroupDirId.value !== null
+    ? customGroups.value.find((g) => g.groupId === currentGroupDirId.value) || null
+    : null,
+);
+
+const groupBreadcrumbs = computed<BookGroup[]>(() => {
+  const trail: BookGroup[] = [];
+  const visited = new Set<number>();
+  let cur = currentGroupDirId.value;
+  while (cur !== null && cur > 0 && !visited.has(cur)) {
+    visited.add(cur);
+    const g = customGroups.value.find((x) => x.groupId === cur);
+    if (!g) break;
+    trail.unshift(g);
+    cur = g.parentId && g.parentId > 0 && customGroupIdSet.value.has(g.parentId) ? g.parentId : null;
+  }
+  return trail;
+});
+
+function getNormalizedParentId(g: BookGroup): number | null {
+  if (!g.parentId || g.parentId <= 0 || !customGroupIdSet.value.has(g.parentId)) return null;
+  return g.parentId;
+}
+
+function getGroupPathLabel(groupId: number): string {
+  const parts: string[] = [];
+  const visited = new Set<number>();
+  let cur: number | null = groupId;
+  while (cur !== null && cur > 0 && !visited.has(cur)) {
+    visited.add(cur);
+    const g = customGroups.value.find((x) => x.groupId === cur);
+    if (!g) break;
+    parts.unshift(g.groupName);
+    cur = getNormalizedParentId(g);
+  }
+  return parts.join(' / ');
+}
+
+function isGroupDescendantOrSelf(ancestorId: number, candidateId: number): boolean {
+  let cur: number | null = candidateId;
+  const visited = new Set<number>();
+  while (cur !== null && cur > 0 && !visited.has(cur)) {
+    if (cur === ancestorId) return true;
+    visited.add(cur);
+    const g = customGroups.value.find((x) => x.groupId === cur);
+    cur = g ? getNormalizedParentId(g) : null;
+  }
+  return false;
+}
+
+const flatGroupOptions = computed(() =>
+  customGroups.value
+    .map((g) => ({
+      groupId: g.groupId,
+      label: getGroupPathLabel(g.groupId),
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'zh-Hans-CN')),
+);
+
+const validParentGroupOptions = computed(() => {
+  const editing = editingGroupDir.value;
+  if (!editing) return flatGroupOptions.value;
+  return flatGroupOptions.value.filter(
+    (opt) => !isGroupDescendantOrSelf(editing.groupId, opt.groupId),
+  );
+});
+
+const childGroupDirs = computed<BookGroup[]>(() => {
+  if (currentCollection.value || activeSection.value !== 'groups') return [];
+  const q = filterText.value.trim().toLowerCase();
+  const targetParent = currentGroupDirId.value;
+  return customGroups.value.filter((g) => {
+    if (getNormalizedParentId(g) !== targetParent) return false;
+    if (!q) return true;
+    return g.groupName.toLowerCase().includes(q);
+  });
+});
+
+function collectSubtreeGroupIds(rootId: number): Set<number> {
+  const ids = new Set<number>([rootId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const g of customGroups.value) {
+      const pid = getNormalizedParentId(g);
+      if (pid !== null && ids.has(pid) && !ids.has(g.groupId)) {
+        ids.add(g.groupId);
+        changed = true;
+      }
+    }
+  }
+  return ids;
+}
+
+function getGroupDirPreviewBooks(groupId: number): Book[] {
+  const ids = collectSubtreeGroupIds(groupId);
+  return store.books
+    .filter((b) => ids.has(b.group))
+    .sort((a, b) => (b.durChapterTime || 0) - (a.durChapterTime || 0))
+    .slice(0, 4);
+}
+
+function countGroupDirSubDirs(groupId: number): number {
+  return customGroups.value.filter((g) => getNormalizedParentId(g) === groupId).length;
+}
+
+function countGroupDirBooks(groupId: number): number {
+  const ids = collectSubtreeGroupIds(groupId);
+  return store.books.filter(
+    (b) =>
+      ids.has(b.group) &&
+      (primaryMediaFilter.value === -1 || b.mediaType === primaryMediaFilter.value),
+  ).length;
+}
+
+function formatGroupDirSub(groupId: number): string {
+  const subDirs = countGroupDirSubDirs(groupId);
+  const bookCount = countGroupDirBooks(groupId);
+  if (subDirs > 0) return `${subDirs} 子目录 · ${bookCount} 本`;
+  return `${bookCount} 本`;
+}
+
+function isBookUpdateError(b: Book): boolean {
+  return b.origin !== 'loc_book' && ((b.type || 0) & BookType.updateError) !== 0;
+}
+
+function isBookUngrouped(b: Book): boolean {
+  const hasValidGroup = b.group > 0 && customGroupIdSet.value.has(b.group);
+  return !hasValidGroup && !allBooksInAnyCollection.value.has(b.bookUrl);
+}
 
 const currentCollection = computed(() =>
   currentCollectionId.value
@@ -510,11 +879,20 @@ const currentCollection = computed(() =>
     : null,
 );
 
-const childCollections = computed(() =>
-  store.collections
-    .filter((c) => (c.parentId || null) === currentCollectionId.value)
-    .sort((a, b) => a.order - b.order),
-);
+const childCollections = computed(() => {
+  if (currentCollection.value) {
+    return store.collections
+      .filter((c) => (c.parentId || null) === currentCollectionId.value)
+      .sort((a, b) => a.order - b.order);
+  }
+  // 已有分组根目录兼容显示历史嵌套合集，其他分区保持干净
+  if (activeSection.value === 'groups' && currentGroupDirId.value === null) {
+    return store.collections
+      .filter((c) => (c.parentId || null) === null)
+      .sort((a, b) => a.order - b.order);
+  }
+  return [];
+});
 
 const allBooksInAnyCollection = computed(() => {
   const s = new Set<string>();
@@ -524,17 +902,50 @@ const allBooksInAnyCollection = computed(() => {
   return s;
 });
 
+const ungroupedCount = computed(() =>
+  store.books.filter(
+    (b) =>
+      isBookUngrouped(b) &&
+      (primaryMediaFilter.value === -1 || b.mediaType === primaryMediaFilter.value),
+  ).length,
+);
+
+const errorBooksCount = computed(() =>
+  store.books.filter(
+    (b) =>
+      isBookUpdateError(b) &&
+      (primaryMediaFilter.value === -1 || b.mediaType === primaryMediaFilter.value),
+  ).length,
+);
+
 interface ShelfBookItem {
   shelfKey: string;
   book: Book;
   shortcutId: number;
 }
 
+const recentAllMatchingBooks = computed<ShelfBookItem[]>(() => {
+  const q = filterText.value.trim().toLowerCase();
+  return store.books
+    .filter((b) => {
+      if (primaryMediaFilter.value !== -1 && b.mediaType !== primaryMediaFilter.value) return false;
+      if (!q) return true;
+      return (
+        b.name.toLowerCase().includes(q) ||
+        (b.author || '').toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => (b.durChapterTime || 0) - (a.durChapterTime || 0))
+    .map((book) => ({ shelfKey: book.bookUrl, book, shortcutId: 0 }));
+});
+
+const recentTotalCount = computed(() => recentAllMatchingBooks.value.length);
+
 const visibleBooks = computed<ShelfBookItem[]>(() => {
   const q = filterText.value.trim().toLowerCase();
-  const list: ShelfBookItem[] = [];
 
   if (currentCollection.value) {
+    const list: ShelfBookItem[] = [];
     for (const url of currentCollection.value.bookUrls) {
       const b = store.books.find((x) => x.bookUrl === url);
       if (b) list.push({ shelfKey: b.bookUrl, book: b, shortcutId: 0 });
@@ -543,35 +954,135 @@ const visibleBooks = computed<ShelfBookItem[]>(() => {
       const b = store.books.find((x) => x.bookUrl === sh.bookUrl);
       if (b) list.push({ shelfKey: `shortcut:${sh.id}`, book: b, shortcutId: sh.id });
     }
-  } else {
-    for (const b of store.books) {
-      if (allBooksInAnyCollection.value.has(b.bookUrl) && !q) continue;
-      if (primaryMediaFilter.value !== -1 && b.mediaType !== primaryMediaFilter.value) continue;
-
-      if (activeGroupId.value === BuiltinGroupIds.IdLocal && b.origin !== 'loc_book') continue;
-      if (activeGroupId.value === BuiltinGroupIds.IdAudio && b.mediaType !== 1) continue;
-      if (activeGroupId.value === BuiltinGroupIds.IdImage && b.mediaType !== 2) continue;
-      if (activeGroupId.value === BuiltinGroupIds.IdUngrouped && b.group > 0) continue;
-      if (activeGroupId.value > 0 && b.group !== activeGroupId.value) continue;
-
-      list.push({ shelfKey: b.bookUrl, book: b, shortcutId: 0 });
-    }
-    for (const sh of store.shortcuts.filter((s) => s.collectionId === null)) {
-      const b = store.books.find((x) => x.bookUrl === sh.bookUrl);
-      if (b) list.push({ shelfKey: `shortcut:${sh.id}`, book: b, shortcutId: sh.id });
-    }
+    return list
+      .filter((item) => {
+        if (primaryMediaFilter.value !== -1 && item.book.mediaType !== primaryMediaFilter.value) return false;
+        if (!q) return true;
+        return (
+          item.book.name.toLowerCase().includes(q) ||
+          (item.book.author || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => (b.book.durChapterTime || 0) - (a.book.durChapterTime || 0));
   }
 
-  return list
-    .filter((item) => {
+  if (activeSection.value === 'recent') {
+    const all = recentAllMatchingBooks.value;
+    if (q || recentLimit.value <= 0) return all;
+    return all.slice(0, recentLimit.value);
+  }
+
+  if (activeSection.value === 'groups') {
+    if (currentGroupDirId.value === null) {
+      // 根目录默认只以文件目录形式展示所有分组；输入搜索关键词时检索已分组书籍
+      if (!q) return [];
+      return store.books
+        .filter(
+          (b) =>
+            b.group > 0 &&
+            customGroupIdSet.value.has(b.group) &&
+            (primaryMediaFilter.value === -1 || b.mediaType === primaryMediaFilter.value) &&
+            (b.name.toLowerCase().includes(q) || (b.author || '').toLowerCase().includes(q)),
+        )
+        .sort((a, b) => (b.durChapterTime || 0) - (a.durChapterTime || 0))
+        .map((book) => ({ shelfKey: book.bookUrl, book, shortcutId: 0 }));
+    }
+    return store.books
+      .filter((b) => {
+        if (b.group !== currentGroupDirId.value) return false;
+        if (primaryMediaFilter.value !== -1 && b.mediaType !== primaryMediaFilter.value) return false;
+        if (!q) return true;
+        return (
+          b.name.toLowerCase().includes(q) ||
+          (b.author || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => (b.durChapterTime || 0) - (a.durChapterTime || 0))
+      .map((book) => ({ shelfKey: book.bookUrl, book, shortcutId: 0 }));
+  }
+
+  if (activeSection.value === 'ungrouped') {
+    return store.books
+      .filter((b) => {
+        if (!isBookUngrouped(b)) return false;
+        if (primaryMediaFilter.value !== -1 && b.mediaType !== primaryMediaFilter.value) return false;
+        if (!q) return true;
+        return (
+          b.name.toLowerCase().includes(q) ||
+          (b.author || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => (b.durChapterTime || 0) - (a.durChapterTime || 0))
+      .map((book) => ({ shelfKey: book.bookUrl, book, shortcutId: 0 }));
+  }
+
+  // activeSection === 'error': 仅收录书源更新失败的内容，绝不收录未失败内容
+  return store.books
+    .filter((b) => {
+      if (!isBookUpdateError(b)) return false;
+      if (primaryMediaFilter.value !== -1 && b.mediaType !== primaryMediaFilter.value) return false;
       if (!q) return true;
       return (
-        item.book.name.toLowerCase().includes(q) ||
-        (item.book.author || '').toLowerCase().includes(q)
+        b.name.toLowerCase().includes(q) ||
+        (b.author || '').toLowerCase().includes(q)
       );
     })
-    .sort((a, b) => (b.book.durChapterTime || 0) - (a.book.durChapterTime || 0));
+    .sort((a, b) => (b.lastCheckTime || 0) - (a.lastCheckTime || 0))
+    .map((book) => ({ shelfKey: book.bookUrl, book, shortcutId: 0 }));
 });
+
+const emptyStateTitle = computed(() => {
+  if (currentCollection.value) return '当前合集暂无书籍';
+  if (activeSection.value === 'groups') {
+    return currentGroupDir.value ? `「${currentGroupDir.value.groupName}」目录为空` : '暂无分组目录';
+  }
+  if (activeSection.value === 'ungrouped') return '暂无未分组内容';
+  if (activeSection.value === 'error') return '暂无更新失败的内容';
+  return '书架还是空的';
+});
+
+const emptyStateSub = computed(() => {
+  if (activeSection.value === 'groups') {
+    return currentGroupDir.value
+      ? '可点击「新增子目录」继续分级，或在书籍详情 / 批量管理中将内容加入此目录'
+      : '点击「新增目录」按题材或类型创建多级书架目录，告别顶部冗杂标签';
+  }
+  if (activeSection.value === 'ungrouped') {
+    return '所有内容均已整理到对应分组目录中';
+  }
+  if (activeSection.value === 'error') {
+    return '所有在线书源均更新正常，仅更新失败的内容会收录于此';
+  }
+  return '直接拖拽 TXT / EPUB / CBZ 文件到这里，或点击右下角搜索球在线搜书';
+});
+
+function switchSection(section: ShelfSection) {
+  if (activeSection.value === section) {
+    if (section === 'groups' && currentGroupDirId.value !== null) {
+      currentGroupDirId.value = null;
+      if (shelfScrollRef.value) shelfScrollRef.value.scrollTop = 0;
+    }
+    return;
+  }
+  activeSection.value = section;
+  store.shelfSession.scrollTop = 0;
+  if (shelfScrollRef.value) shelfScrollRef.value.scrollTop = 0;
+}
+
+function enterGroupDir(groupId: number | null) {
+  currentGroupDirId.value = groupId;
+  selectedUrls.value = new Set();
+  store.shelfSession.scrollTop = 0;
+  if (shelfScrollRef.value) shelfScrollRef.value.scrollTop = 0;
+}
+
+function goParentGroupDir() {
+  if (!currentGroupDir.value) {
+    enterGroupDir(null);
+    return;
+  }
+  enterGroupDir(getNormalizedParentId(currentGroupDir.value));
+}
 
 const selectedBooks = computed(() =>
   Array.from(selectedUrls.value)
@@ -679,12 +1190,18 @@ function openSubPage(target: 'cache' | 'logs' | 'sources') {
 }
 
 onMounted(() => {
-  // 若记住的合集已被删除，自动回退到根目录
+  // 若记住的合集或分组目录已被删除，自动回退到根目录
   if (
     currentCollectionId.value &&
     !store.collections.some((c) => c.id === currentCollectionId.value)
   ) {
     currentCollectionId.value = null;
+  }
+  if (
+    currentGroupDirId.value !== null &&
+    !customGroupIdSet.value.has(currentGroupDirId.value)
+  ) {
+    currentGroupDirId.value = null;
   }
   const savedScroll = store.shelfSession.scrollTop;
   if (savedScroll > 0) {
@@ -745,7 +1262,22 @@ function onBookDragStart(bookUrl: string, ev: DragEvent) {
 function onBookDragEnd() {
   draggingBookUrl.value = null;
   dragHoverColId.value = null;
+  dragHoverGroupDirId.value = null;
   dragHoverBookUrl.value = null;
+}
+
+async function onDropBookToGroupDir(groupId: number) {
+  const srcUrl = draggingBookUrl.value;
+  onBookDragEnd();
+  if (!srcUrl) return;
+  const targets = selectedUrls.value.has(srcUrl) ? Array.from(selectedUrls.value) : [srcUrl];
+  for (const url of targets) {
+    const b = store.books.find((x) => x.bookUrl === url);
+    if (b) await window.legado.saveBook({ ...b, group: groupId });
+  }
+  await store.reloadBooks();
+  const dirName = customGroups.value.find((g) => g.groupId === groupId)?.groupName || '分组';
+  store.toast(`已移入「${dirName}」(${targets.length} 本)`, 'success');
 }
 
 async function onDropBookToCollection(colId: string) {
@@ -813,23 +1345,52 @@ async function onDropFiles(ev: DragEvent) {
   }
 }
 
-async function refreshAllBooks() {
+async function refreshBooksList(targets: Book[], label: string) {
+  if (targets.length === 0) {
+    store.toast('暂无可检查更新的在线书籍', 'info');
+    return;
+  }
   refreshing.value = true;
   let updated = 0;
+  let failed = 0;
   try {
-    for (const b of store.books.filter((x) => x.origin !== 'loc_book' && x.canUpdate)) {
+    for (const b of targets) {
       try {
-        await window.legado.refreshChapters(b.bookUrl);
-        updated++;
+        const chs = await window.legado.refreshChapters(b.bookUrl);
+        if (chs.length > 0) updated++;
+        else failed++;
       } catch {
-        // continue
+        failed++;
       }
     }
     await store.reloadBooks();
-    store.toast(`书架更新完成（已检查 ${updated} 本在线书）`, 'success');
+    if (failed > 0) {
+      store.toast(`${label}完成：成功 ${updated} 本，失败 ${failed} 本（已收录至「更新失败」）`, 'info', 3600);
+    } else {
+      store.toast(`${label}完成：成功更新 ${updated} 本在线书`, 'success');
+    }
   } finally {
     refreshing.value = false;
   }
+}
+
+async function refreshAllBooks() {
+  const targets = store.books.filter((x) => x.origin !== 'loc_book' && x.canUpdate);
+  await refreshBooksList(targets, '书架更新');
+}
+
+async function retryFailedBooks() {
+  const targets = store.books.filter((x) => isBookUpdateError(x));
+  await refreshBooksList(targets, '重试更新失败');
+}
+
+async function clearAllUpdateErrors() {
+  const targets = store.books.filter((x) => isBookUpdateError(x));
+  for (const b of targets) {
+    await window.legado.saveBook({ ...b, type: (b.type || BookType.text) & ~BookType.updateError });
+  }
+  await store.reloadBooks();
+  store.toast('已清空更新失败标记', 'success');
 }
 
 function openCreateCollection() {
@@ -958,22 +1519,65 @@ async function deleteSelectedBooks() {
   store.toast('已移出选中书籍', 'info');
 }
 
-async function createCustomGroup() {
-  const name = newGroupName.value.trim();
+function openCreateGroupDir(parentId: number | null = null) {
+  editingGroupDir.value = null;
+  groupDirNameInput.value = '';
+  groupDirParentInput.value = parentId && parentId > 0 ? parentId : 0;
+  groupDirDialogOpen.value = true;
+}
+
+function openManageGroupDir(group: BookGroup) {
+  editingGroupDir.value = group;
+  groupDirNameInput.value = group.groupName;
+  groupDirParentInput.value = getNormalizedParentId(group) ?? 0;
+  groupDirDialogOpen.value = true;
+}
+
+async function confirmGroupDirDialog() {
+  const name = groupDirNameInput.value.trim();
   if (!name) return;
-  const maxId = Math.max(0, ...store.bookGroups.map((g) => g.groupId));
-  await window.legado.saveBookGroup({
-    groupId: maxId + 1,
-    groupName: name,
-    order: store.bookGroups.length,
-    enableRefresh: true,
-    show: true,
-    bookSort: -1,
-  });
+  const parentId = groupDirParentInput.value > 0 ? groupDirParentInput.value : null;
+  try {
+    if (editingGroupDir.value) {
+      await window.legado.saveBookGroup({
+        ...editingGroupDir.value,
+        groupName: name,
+        parentId,
+      });
+      await store.reloadBooks();
+      groupDirDialogOpen.value = false;
+      store.toast(`已更新目录「${name}」`, 'success');
+    } else {
+      const maxId = Math.max(0, ...store.bookGroups.map((g) => g.groupId));
+      await window.legado.saveBookGroup({
+        groupId: maxId + 1,
+        groupName: name,
+        parentId,
+        order: store.bookGroups.length,
+        enableRefresh: true,
+        show: true,
+        bookSort: -1,
+      });
+      await store.reloadBooks();
+      groupDirDialogOpen.value = false;
+      store.toast(`已创建目录「${name}」`, 'success');
+    }
+  } catch (e) {
+    store.toast(`保存目录失败: ${(e as Error).message}`, 'error');
+  }
+}
+
+async function deleteEditingGroupDir() {
+  if (!editingGroupDir.value) return;
+  const target = editingGroupDir.value;
+  const parentId = getNormalizedParentId(target);
+  if (currentGroupDirId.value === target.groupId) {
+    currentGroupDirId.value = parentId;
+  }
+  await window.legado.deleteBookGroup(target.groupId);
   await store.reloadBooks();
-  newGroupName.value = '';
-  newGroupDialog.value = false;
-  store.toast(`已创建分组「${name}」`, 'success');
+  groupDirDialogOpen.value = false;
+  store.toast(`已删除目录「${target.groupName}」，子目录与书籍已上移`, 'success');
 }
 
 function openBookDetail(book: Book) {
@@ -1078,13 +1682,159 @@ async function cacheNext50(book: Book) {
 .group-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  overflow-x: auto;
-  padding-bottom: 2px;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
-.add-group {
-  border-style: dashed;
+.group-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chip-cnt {
+  margin-left: 3px;
+  font-size: 11.5px;
+  opacity: 0.78;
+}
+
+.chip-danger {
+  color: var(--lc-danger);
+  border-color: color-mix(in srgb, var(--lc-danger) 40%, transparent);
+}
+
+.bar-extra {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bar-hint {
+  font-size: 12px;
+  color: var(--lc-text-muted);
+}
+
+.mini-pill {
+  border: 1px solid var(--lc-border);
+  background: rgba(var(--lc-surface-rgb), 0.52);
+  color: var(--lc-text-secondary);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mini-pill.active {
+  background: var(--lc-accent);
+  border-color: var(--lc-accent);
+  color: #fff;
+}
+
+.dir-bar {
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dir-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sm-btn {
+  width: 28px;
+  height: 28px;
+}
+
+.crumb-btn {
+  border: none;
+  background: transparent;
+  color: var(--lc-text-secondary);
+  padding: 4px 8px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.crumb-btn:hover {
+  background: var(--lc-accent-soft);
+  color: var(--lc-accent);
+}
+
+.crumb-btn.current {
+  color: var(--lc-text);
+  font-weight: 700;
+}
+
+.crumb-sep {
+  color: var(--lc-text-muted);
+  flex-shrink: 0;
+}
+
+.dir-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dir-folder-card {
+  position: relative;
+}
+
+.dir-manage-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.42);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.col-card:hover .dir-manage-dot,
+.dir-manage-dot:focus-visible {
+  opacity: 1;
+}
+
+.dir-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dir-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--lc-text-secondary);
+}
+
+.recent-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 22px;
 }
 
 .shelf-content {

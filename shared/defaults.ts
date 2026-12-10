@@ -327,7 +327,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   navLayoutMode: 'floating',
   showHomepageTab: false,
   showDiscoveryTab: true,
-  showRssTab: true,
+  showRssTab: false,
   showReadRecordTab: true,
   bookshelfLayout: 'grid',
   bookshelfColumns: 0,

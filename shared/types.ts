@@ -129,6 +129,8 @@ export interface AudioTextFusionMeta {
 export interface BookGroup {
   groupId: number;
   groupName: string;
+  /** 可选父分组 ID（支持多级目录；null / undefined 表示根目录） */
+  parentId?: number | null;
   cover?: string;
   order: number;
   enableRefresh: boolean;
