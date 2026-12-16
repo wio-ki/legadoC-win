@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -91,6 +91,7 @@ let cachedWinTaskbar: WinTaskbarInfo = { autoHide: false, edge: 3 };
 let isPseudoMaximized = false;
 let pseudoMaximizedBounds: Electron.Rectangle | null = null;
 let isApplyingPseudoBounds = false;
+let lastPseudoToggleAt = 0;
 let pseudoBoundsUnlockTimer: ReturnType<typeof setTimeout> | null = null;
 
 function isWindowMaximized(): boolean {
@@ -106,13 +107,41 @@ function broadcastWindowState() {
   });
 }
 
-function lockPseudoBounds(durationMs = 160) {
+function lockPseudoBounds(durationMs = 220) {
   isApplyingPseudoBounds = true;
   if (pseudoBoundsUnlockTimer) clearTimeout(pseudoBoundsUnlockTimer);
   pseudoBoundsUnlockTimer = setTimeout(() => {
     isApplyingPseudoBounds = false;
     pseudoBoundsUnlockTimer = null;
   }, durationMs);
+}
+
+function parseWinTaskbarRegOutput(stdout: string): WinTaskbarInfo | null {
+  const match = stdout.match(/REG_BINARY\s+([0-9A-Fa-f]+)/);
+  if (!match) return null;
+  const hex = match[1];
+  if (hex.length < 26) return null;
+  const autoHideByte = parseInt(hex.slice(16, 18), 16);
+  const edgeByte = parseInt(hex.slice(24, 26), 16);
+  return {
+    autoHide: Number.isFinite(autoHideByte) && (autoHideByte & 1) === 1,
+    edge: (edgeByte >= 0 && edgeByte <= 3 ? edgeByte : 3) as 0 | 1 | 2 | 3,
+  };
+}
+
+function refreshWindowsTaskbarInfoSync() {
+  if (process.platform !== 'win32') return;
+  try {
+    const stdout = execFileSync(
+      'reg.exe',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StuckRects3', '/v', 'Settings'],
+      { windowsHide: true, timeout: 400, encoding: 'utf8' },
+    );
+    const parsed = parseWinTaskbarRegOutput(stdout);
+    if (parsed) cachedWinTaskbar = parsed;
+  } catch {
+    // 忽略注册表查询异常，沿用默认底部停靠兜底
+  }
 }
 
 function refreshWindowsTaskbarInfo() {
@@ -123,16 +152,8 @@ function refreshWindowsTaskbarInfo() {
     { windowsHide: true, timeout: 1500 },
     (err, stdout) => {
       if (err || !stdout) return;
-      const match = stdout.match(/REG_BINARY\s+([0-9A-Fa-f]+)/);
-      if (!match) return;
-      const hex = match[1];
-      if (hex.length < 26) return;
-      const autoHideByte = parseInt(hex.slice(16, 18), 16);
-      const edgeByte = parseInt(hex.slice(24, 26), 16);
-      const next: WinTaskbarInfo = {
-        autoHide: Number.isFinite(autoHideByte) && (autoHideByte & 1) === 1,
-        edge: (edgeByte >= 0 && edgeByte <= 3 ? edgeByte : 3) as 0 | 1 | 2 | 3,
-      };
+      const next = parseWinTaskbarRegOutput(stdout);
+      if (!next) return;
       const changed = next.autoHide !== cachedWinTaskbar.autoHide || next.edge !== cachedWinTaskbar.edge;
       cachedWinTaskbar = next;
       if (changed && isPseudoMaximized && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFullScreen()) {
@@ -142,13 +163,28 @@ function refreshWindowsTaskbarInfo() {
   );
 }
 
+function getDefaultNormalBounds(display: Electron.Display): Electron.Rectangle {
+  const wa = display.workArea;
+  const width = Math.max(820, Math.min(1240, wa.width - 80));
+  const height = Math.max(600, Math.min(820, wa.height - 60));
+  const x = Math.round(wa.x + (wa.width - width) / 2);
+  const y = Math.round(wa.y + (wa.height - height) / 2);
+  return { x, y, width, height };
+}
+
+function isNearFullWorkArea(bounds: Electron.Rectangle, display: Electron.Display): boolean {
+  const wa = display.workArea;
+  return bounds.width >= wa.width - 24 && bounds.height >= wa.height - 24;
+}
+
 function computeWorkAreaMaximizeBounds(win: BrowserWindow): Electron.Rectangle {
   const display = screen.getDisplayMatching(win.getBounds());
   const wa = { ...display.workArea };
   const full = display.bounds;
 
   // 当 workArea 完整覆盖显示器 bounds（通常说明开启了自动隐藏任务栏）时，
-  // 在任务栏停靠边留出 2 物理像素触发条，防止遮挡 Shell_TrayWnd 且避免被系统误判为全屏独占窗口。
+  // 在任务栏停靠边留出至少 3 物理像素触发条（抵消 Electron 无边框窗口非整数 DPI 缩放下 1~2px 舍入溢出），
+  // 防止遮挡 Shell_TrayWnd 且避免被系统误判为全屏独占窗口。
   const coversFullMonitor =
     wa.x <= full.x &&
     wa.y <= full.y &&
@@ -156,7 +192,7 @@ function computeWorkAreaMaximizeBounds(win: BrowserWindow): Electron.Rectangle {
     wa.y + wa.height >= full.y + full.height;
 
   if (process.platform === 'win32' && coversFullMonitor) {
-    const gap = Math.max(1, Math.ceil(2 / Math.max(1, display.scaleFactor || 1)));
+    const gap = Math.max(2, Math.ceil(3 / Math.max(1, display.scaleFactor || 1)));
     const edge = cachedWinTaskbar.edge;
     if (edge === 0) {
       wa.x += gap;
@@ -178,7 +214,8 @@ function applyWorkAreaMaximizeBounds() {
   const target = computeWorkAreaMaximizeBounds(mainWindow);
   pseudoMaximizedBounds = target;
   isPseudoMaximized = true;
-  lockPseudoBounds(180);
+  lastPseudoToggleAt = Date.now();
+  lockPseudoBounds(240);
   if (mainWindow.isMaximized()) {
     mainWindow.unmaximize();
   }
@@ -187,14 +224,24 @@ function applyWorkAreaMaximizeBounds() {
     if (mainWindow && !mainWindow.isDestroyed() && isPseudoMaximized && !mainWindow.isFullScreen() && !isMiniMode) {
       mainWindow.setBounds(target);
     }
-  }, 40);
+  }, 50);
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && isPseudoMaximized && !mainWindow.isFullScreen() && !isMiniMode) {
+      mainWindow.setBounds(target);
+      broadcastWindowState();
+    }
+  }, 150);
   broadcastWindowState();
 }
 
 function enterWorkAreaMaximize() {
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen() || isMiniMode) return;
   if (!isPseudoMaximized && !mainWindow.isMaximized()) {
-    savedNormalBounds = mainWindow.getBounds();
+    const cur = mainWindow.getBounds();
+    const display = screen.getDisplayMatching(cur);
+    if (!isNearFullWorkArea(cur, display)) {
+      savedNormalBounds = cur;
+    }
   }
   applyWorkAreaMaximizeBounds();
   refreshWindowsTaskbarInfo();
@@ -204,21 +251,23 @@ function restoreFromWorkAreaMaximize() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   isPseudoMaximized = false;
   pseudoMaximizedBounds = null;
-  lockPseudoBounds(180);
+  lastPseudoToggleAt = Date.now();
+  lockPseudoBounds(240);
   if (mainWindow.isMaximized()) {
     mainWindow.unmaximize();
   }
-  if (savedNormalBounds) {
-    const display = screen.getDisplayMatching(savedNormalBounds);
-    const wa = display.workArea;
-    const width = Math.max(820, Math.min(savedNormalBounds.width, wa.width));
-    const height = Math.max(600, Math.min(savedNormalBounds.height, wa.height));
+  const curDisplay = screen.getDisplayMatching(savedNormalBounds || mainWindow.getBounds());
+  if (savedNormalBounds && !isNearFullWorkArea(savedNormalBounds, curDisplay)) {
+    const wa = curDisplay.workArea;
+    const width = Math.max(820, Math.min(savedNormalBounds.width, wa.width - 40));
+    const height = Math.max(600, Math.min(savedNormalBounds.height, wa.height - 40));
     const x = Math.max(wa.x, Math.min(savedNormalBounds.x, wa.x + wa.width - width));
     const y = Math.max(wa.y, Math.min(savedNormalBounds.y, wa.y + wa.height - height));
     mainWindow.setBounds({ x, y, width, height });
   } else {
-    mainWindow.setSize(1240, 820);
-    mainWindow.center();
+    const fallback = getDefaultNormalBounds(curDisplay);
+    savedNormalBounds = fallback;
+    mainWindow.setBounds(fallback);
   }
   broadcastWindowState();
 }
@@ -333,8 +382,21 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    savedNormalBounds = mainWindow.getBounds();
-    mainWindow.show();
+    const initialDisplay = screen.getDisplayMatching(mainWindow.getBounds());
+    savedNormalBounds = getDefaultNormalBounds(initialDisplay);
+    if (process.platform === 'win32') {
+      // 启动即以工作区安全最大化打开（留出自动隐藏任务栏边缘触发条），
+      // 无需再手动点击最大化/还原即可直接悬停唤出系统任务栏。
+      applyWorkAreaMaximizeBounds();
+      mainWindow.show();
+      refreshWindowsTaskbarInfo();
+    } else {
+      mainWindow.show();
+      broadcastWindowState();
+    }
+  });
+
+  mainWindow.webContents.on('did-finish-load', () => {
     broadcastWindowState();
   });
 
@@ -353,6 +415,11 @@ function createWindow() {
       !mainWindow.isFullScreen() &&
       !isMiniMode
     ) {
+      // 防抖：忽略切换瞬间由系统重复派发的 maximize 事件，避免刚最大化就被误弹回还原态
+      if (isApplyingPseudoBounds || Date.now() - lastPseudoToggleAt < 350) {
+        if (isPseudoMaximized) applyWorkAreaMaximizeBounds();
+        return;
+      }
       if (isPseudoMaximized) {
         // 伪最大化状态下双击标题栏会触发原生 maximize，此时还原为普通窗口
         restoreFromWorkAreaMaximize();
@@ -382,19 +449,22 @@ function createWindow() {
       return;
     }
     const cur = mainWindow.getBounds();
+    const display = screen.getDisplayMatching(cur);
     if (isPseudoMaximized && pseudoMaximizedBounds) {
       const drifted =
-        Math.abs(cur.x - pseudoMaximizedBounds.x) > 6 ||
-        Math.abs(cur.y - pseudoMaximizedBounds.y) > 6 ||
-        Math.abs(cur.width - pseudoMaximizedBounds.width) > 6 ||
-        Math.abs(cur.height - pseudoMaximizedBounds.height) > 6;
+        Math.abs(cur.x - pseudoMaximizedBounds.x) > 8 ||
+        Math.abs(cur.y - pseudoMaximizedBounds.y) > 8 ||
+        Math.abs(cur.width - pseudoMaximizedBounds.width) > 8 ||
+        Math.abs(cur.height - pseudoMaximizedBounds.height) > 8;
       if (drifted) {
         isPseudoMaximized = false;
         pseudoMaximizedBounds = null;
-        savedNormalBounds = cur;
+        if (!isNearFullWorkArea(cur, display)) {
+          savedNormalBounds = cur;
+        }
         broadcastWindowState();
       }
-    } else if (recordNormal && !mainWindow.isMaximized()) {
+    } else if (recordNormal && !mainWindow.isMaximized() && !isNearFullWorkArea(cur, display)) {
       savedNormalBounds = cur;
     }
   };
@@ -1009,7 +1079,7 @@ if (!gotLock) {
     }
 
     registerIpcHandlers();
-    refreshWindowsTaskbarInfo();
+    refreshWindowsTaskbarInfoSync();
     if (process.platform === 'win32') {
       screen.on('display-metrics-changed', () => {
         refreshWindowsTaskbarInfo();
