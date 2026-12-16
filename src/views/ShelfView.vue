@@ -316,7 +316,7 @@
               :media-type="item.book.mediaType"
               :is-local="item.book.origin === 'loc_book'"
               :is-shortcut="item.shortcutId > 0"
-              :unread-count="Math.max(0, (item.book.totalChapterNum || 0) - (item.book.durChapterIndex || 0) - 1)"
+              :unread-count="getUnreadCount(item.book)"
             />
             <div v-if="selectMode" class="select-ring" :class="{ checked: selectedUrls.has(item.book.bookUrl) }">
               <Check v-if="selectedUrls.has(item.book.bookUrl)" :size="13" />
@@ -394,6 +394,13 @@
               / 共 {{ item.book.totalChapterNum || '?' }} 章
             </div>
           </div>
+          <span
+            v-if="getUnreadCount(item.book) > 0"
+            class="list-unread-badge"
+            :title="`未读 ${getUnreadCount(item.book)}`"
+          >
+            {{ getUnreadCount(item.book) }}
+          </span>
           <button class="lc-btn sm" @click.stop="openBookDetail(item.book)">详情</button>
         </div>
       </div>
@@ -793,6 +800,10 @@ const groupBreadcrumbs = computed<BookGroup[]>(() => {
   }
   return trail;
 });
+
+function getUnreadCount(book: Book): number {
+  return Math.max(0, (book.totalChapterNum || 0) - (book.durChapterIndex || 0) - 1);
+}
 
 function getNormalizedParentId(g: BookGroup): number | null {
   if (!g.parentId || g.parentId <= 0 || !customGroupIdSet.value.has(g.parentId)) return null;
@@ -2100,6 +2111,24 @@ async function cacheNext50(book: Book) {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.list-unread-badge {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--lc-accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .empty-title {

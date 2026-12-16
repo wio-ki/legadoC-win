@@ -106,8 +106,13 @@
       <button class="tb-win-btn" title="最小化" @click="minimize">
         <Minus :size="14" />
       </button>
-      <button class="tb-win-btn" title="最大化 / 还原" @click="maximize">
-        <Square :size="12" />
+      <button
+        class="tb-win-btn"
+        :title="store.isMaximized ? '还原' : '最大化'"
+        @click="maximize"
+      >
+        <Copy v-if="store.isMaximized" :size="12" />
+        <Square v-else :size="12" />
       </button>
       <button class="tb-win-btn close" title="关闭（托盘隐藏）" @click="closeWin">
         <X :size="15" />
@@ -120,6 +125,7 @@
 import { onBeforeUnmount, ref, watch } from 'vue';
 import {
   Command,
+  Copy,
   Expand,
   Maximize2,
   Minimize2,

@@ -17,8 +17,12 @@
 
     <span v-if="mediaTag" class="media-badge">{{ mediaTag }}</span>
     <span v-if="isShortcut" class="shortcut-badge" title="快捷方式">↗</span>
-    <span v-if="unreadCount && unreadCount > 0" class="unread-badge">
-      {{ unreadCount > 99 ? '99+' : unreadCount }}
+    <span
+      v-if="unreadCount && unreadCount > 0"
+      class="unread-badge"
+      :title="`未读 ${unreadCount}`"
+    >
+      {{ unreadCount }}
     </span>
   </div>
 </template>
@@ -173,12 +177,16 @@ const palette = computed(() => {
   top: 6px;
   min-width: 20px;
   height: 18px;
-  padding: 0 5px;
+  padding: 0 6px;
   border-radius: 999px;
   background: var(--lc-accent);
   color: #fff;
   font-size: 10.5px;
   font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22);
   display: inline-flex;
   align-items: center;
   justify-content: center;
