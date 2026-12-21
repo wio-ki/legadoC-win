@@ -518,6 +518,7 @@ export class BookSourceEngine {
       parseJsonInputForJs?: boolean;
       extraGlobals?: Record<string, unknown>;
       silent?: boolean;
+      mangaContent?: boolean;
     },
   ): Promise<string> {
     if (!rawRule || !rawRule.trim()) return '';
@@ -545,6 +546,7 @@ export class BookSourceEngine {
           extraGlobals: opts.extraGlobals,
           mainWindow: this.mainWindow,
           silent: opts.silent,
+          mangaContent: opts.mangaContent,
         });
         if (!res.ok) throw new Error(res.error || 'JS 字段规则执行失败');
         if (res.variables) Object.assign(ctx.variables, res.variables);
@@ -1286,6 +1288,7 @@ export class BookSourceEngine {
         source,
         extraGlobals: { title: chapter.title },
         silent,
+        mangaContent: (book.mediaType ?? mediaTypeFromBookType(book.type)) === 2,
       });
 
       // Apply source-level replaceRegex

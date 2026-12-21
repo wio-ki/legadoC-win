@@ -27,6 +27,7 @@ export interface JsExecutionOptions {
   mainWindow?: BrowserWindow | null;
   /** 静默模式（后台 N+1 预加载 / 批量缓存等）：仅记录日志，不向主窗口弹出 java.toast */
   silent?: boolean;
+  mangaContent?: boolean;
 }
 
 export interface JsBatchExecutionOptions {
@@ -39,6 +40,30 @@ export interface JsBatchExecutionOptions {
   variables?: Record<string, string>;
   mainWindow?: BrowserWindow | null;
   silent?: boolean;
+}
+
+// 光遇聚合等书源会在正文脚本内删除所有图片。漫画只在读取时开启图片，
+// 脚本写回整份变量（如切换线路）时保留用户的小说插图偏好。
+function mangaSourceVariables(stored: string, updated?: string): string {
+  try {
+    const variables = JSON.parse(stored);
+    const showImages = variables?.['更多设置']?.['显示图片'];
+    if (showImages !== 'false' && showImages !== false) return updated ?? stored;
+
+    if (updated === undefined) {
+      variables['更多设置']['显示图片'] = showImages === 'false' ? 'true' : true;
+      return JSON.stringify(variables);
+    }
+
+    const next = JSON.parse(updated);
+    const nextShowImages = next?.['更多设置']?.['显示图片'];
+    if (nextShowImages !== 'true' && nextShowImages !== true) return updated;
+    next['更多设置']['显示图片'] = showImages;
+    return JSON.stringify(next);
+  } catch {
+    // 书源变量也可以是普通字符串。
+    return updated ?? stored;
+  }
 }
 
 function sanitizeSourceToastMessage(raw: string): { display: string; collapsed: boolean } {
@@ -401,11 +426,18 @@ export class LegadoJsRuntime {
     const handleRpc = async (op: string, payload: Record<string, unknown>) => {
       try {
         switch (op) {
-          case 'source.getVariable':
-            return replyRpc({ value: this.store.getSourceVariable(sourceKey) });
-          case 'source.setVariable':
-            this.store.setSourceVariable(sourceKey, String(payload.value ?? ''));
+          case 'source.getVariable': {
+            const stored = this.store.getSourceVariable(sourceKey);
+            return replyRpc({ value: opts.mangaContent ? mangaSourceVariables(stored) : stored });
+          }
+          case 'source.setVariable': {
+            const updated = String(payload.value ?? '');
+            const value = opts.mangaContent
+              ? mangaSourceVariables(this.store.getSourceVariable(sourceKey), updated)
+              : updated;
+            this.store.setSourceVariable(sourceKey, value);
             return replyRpc({ value: true });
+          }
           case 'source.getLoginInfo':
             return replyRpc({ value: this.store.getSourceLoginInfo(sourceKey) });
           case 'source.putLoginInfo':

@@ -638,6 +638,56 @@ test('TTS text filtering skips ellipsis/punctuation-only lines, strips XML contr
   assert.ok(Buffer.from(res.audioBase64, 'base64').subarray(0, 4).toString('ascii') === 'RIFF');
 });
 
+test('manga chapters keep their pages when the same source hides novel illustrations', async () => {
+  const store = new LegadoStore(path.join(tmpDir, 'manga-chapter-db'));
+  const engine = new BookSourceEngine(store);
+  const origin = 'mixed-source';
+  const source = {
+    bookSourceUrl: origin,
+    bookSourceName: '图文聚合',
+    bookSourceType: 0,
+    ruleContent: {
+      content: `<js>
+        const vars = JSON.parse(source.getVariable());
+        let content = java.hexDecodeToString(result);
+        if (vars['更多设置']['显示图片'] === 'false') content = content.replace(/<img[^>]*>/g, '');
+        if (chapter.index === 1) {
+          vars.lastChapter = chapter.index;
+          source.setVariable(JSON.stringify(vars));
+        }
+        JSON.stringify({content});
+      </js>$.content`,
+    },
+  };
+  store.saveBookSources([source]);
+  const prefs = { 更多设置: { 显示图片: 'false', 其他: '保留' } };
+  store.setSourceVariable(origin, JSON.stringify(prefs));
+  const manga = { bookUrl: 'demo:manga', origin, type: 64, mediaType: 2 };
+  const novel = { bookUrl: 'demo:novel', origin, type: 8, mediaType: 0 };
+  const images = ['https://demo/1.jpg', 'https://demo/2.jpg'];
+  const tags = images.map((url) => '<img src="' + url + '" />').join('\n');
+  const chapter = {
+    index: 0, title: '第一话', bookUrl: manga.bookUrl,
+    url: 'data:;base64,' + Buffer.from(tags).toString('base64'),
+  };
+  const first = await engine.fetchChapterContent(manga, chapter);
+  assert.deepEqual(first.paragraphs.flatMap((p) => p.images), images);
+  assert.equal(store.getChapterContent(manga.bookUrl, 0), tags);
+  assert.equal(store.getSourceVariable(origin), JSON.stringify(prefs));
+
+  const [next, text] = await Promise.all([
+    engine.fetchChapterContent(manga, { ...chapter, index: 1 }, false, 0, true),
+    engine.fetchChapterContent(novel, {
+      ...chapter,
+      bookUrl: novel.bookUrl,
+      url: 'data:;base64,' + Buffer.from('正文' + tags).toString('base64'),
+    }),
+  ]);
+  assert.deepEqual(next.paragraphs.flatMap((p) => p.images), images);
+  assert.equal(text.rawContent, '正文');
+  assert.deepEqual(JSON.parse(store.getSourceVariable(origin)), { ...prefs, lastChapter: 1 });
+});
+
 test('postProcessChapter accurately extracts novel inline images with width/height/&amp;, manga images, and auto-upgrades audio book URLs', () => {
   const store = new LegadoStore(path.join(tmpDir, 'media-fix-db'));
   const engine = new BookSourceEngine(store);
